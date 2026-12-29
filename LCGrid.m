@@ -7,6 +7,8 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <ImageIO/ImageIO.h>
+#import <fcntl.h>
+#import <unistd.h>
 static NSString *SafeString(id v){return [v isKindOfClass:NSString.class]?v:([v isKindOfClass:NSNumber.class]?[v stringValue]:nil);}
 static NSString *SafeStringOr(id v,NSString *d){return SafeString(v)?:d;}
 static NSInteger IntOr(id v,NSInteger d){return [v isKindOfClass:NSNumber.class]?[v integerValue]:d;}
@@ -55,6 +57,70 @@ static NSArray<NSDictionary*> *LCGScanApps(void){
         }
     }
     return apps;
+}
+
+static NSArray<NSString*> *LCGAppDirs(void){
+    NSMutableArray *dirs=[NSMutableArray array];
+    NSString *docs=LCGDocuments();
+    if(docs)[dirs addObject:[docs stringByAppendingPathComponent:@"Applications"]];
+    NSString *group=[NSUserDefaults respondsToSelector:@selector(lcAppGroupPath)]?NSUserDefaults.lcAppGroupPath:nil;
+    if(group.length)[dirs addObject:[group stringByAppendingPathComponent:@"LiveContainer/Applications"]];
+    return dirs;
+}
+// 目录签名:只列名+修改时间不读 plist,便宜;新装/卸载/覆盖装都会变
+static NSString *LCGDirSignature(void){
+    NSMutableString *sig=[NSMutableString string];
+    for(NSString *dir in LCGAppDirs()){
+        NSArray *names=[[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]?:@[]
+            sortedArrayUsingSelector:@selector(compare:)];
+        for(NSString *name in names){
+            if(![name hasSuffix:@".app"])continue;
+            NSDictionary *at=[NSFileManager.defaultManager
+                attributesOfItemAtPath:[dir stringByAppendingPathComponent:name] error:nil];
+            [sig appendFormat:@"%@|%.0f;",name,[at[NSFileModificationDate] timeIntervalSince1970]];
+        }
+    }
+    return sig;
+}
+// 更新标签数据:读更新检测插件的缓存(同进程 UD + 共享表文件),bundleId->最新版本。
+// 只读不写,不依赖对方插件在不在;没有数据就没有标签。
+static NSDictionary<NSString*,NSString*> *gLCGUpdates=nil;
+static NSTimeInterval gLCGUpdatesStamp=0;
+static NSDictionary<NSString*,NSString*> *LCGUpdates(void){
+    NSMutableArray *paths=[NSMutableArray array];
+    NSString *docs=LCGDocuments();
+    if(docs){
+        [paths addObject:[docs stringByAppendingPathComponent:@"LCUpdateChecker/config/LCUCShared.plist"]];
+        [paths addObject:[docs stringByAppendingPathComponent:@"LCUCShared.plist"]];
+    }
+    NSString *group=[NSUserDefaults respondsToSelector:@selector(lcAppGroupPath)]?NSUserDefaults.lcAppGroupPath:nil;
+    if(group.length)[paths addObject:[group stringByAppendingPathComponent:@"LCUCShared.plist"]];
+    NSTimeInterval stamp=0;
+    for(NSString *path in paths){
+        NSDate *m=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil][NSFileModificationDate];
+        if(m)stamp=MAX(stamp,m.timeIntervalSince1970);
+    }
+    if(gLCGUpdates&&stamp<=gLCGUpdatesStamp)return gLCGUpdates;
+    NSMutableDictionary *out=[NSMutableDictionary dictionary];
+    NSMutableArray *lists=[NSMutableArray array];
+    id ud=[UD() objectForKey:@"LCUC.cachedUpdates"];
+    if([ud isKindOfClass:NSArray.class])[lists addObject:ud];
+    for(NSString *path in paths){
+        NSDictionary *d=[NSDictionary dictionaryWithContentsOfFile:path];
+        id v=[d isKindOfClass:NSDictionary.class]?d[@"LCUC.cachedUpdates"]:nil;
+        if([v isKindOfClass:NSArray.class])[lists addObject:v];
+    }
+    for(NSArray *list in lists)for(id e in list){
+        if(![e isKindOfClass:NSDictionary.class])continue;
+        NSString *bid=SafeString(e[@"bundleId"]);
+        if(bid.length&&!out[bid])out[bid]=SafeString(e[@"latestVersion"])?:@"";
+    }
+    gLCGUpdates=[out copy]; gLCGUpdatesStamp=stamp;
+    return gLCGUpdates;
+}
+static NSInteger LCGUpdateBadgeStyle(void){ // 0红点 1版本号,与更新检测插件设置同口径
+    id v=[UD() objectForKey:@"LCUC.badgeStyle"];
+    return [v isKindOfClass:NSNumber.class]?MAX(0,MIN(1,[v integerValue])):0;
 }
 
 static NSString *const kGridColumns=@"LCGrid.columns";
@@ -313,9 +379,9 @@ static void LCGLaunch(NSDictionary *app){
 
 // ---------- 卡片 ----------
 @interface LCGCell : UICollectionViewCell
-@property UIImageView *iconView; @property UILabel *nameLabel,*verLabel; @property UIView *dot;
+@property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel; @property UIView *dot;
 @property NSString *appPath; @property NSInteger cols; @property NSInteger laidOutCols; @property UIColor *previewColor;
-- (void)configure:(NSDictionary*)app columns:(NSInteger)cols hasUpdate:(BOOL)upd;
+- (void)configure:(NSDictionary*)app columns:(NSInteger)cols updateVersion:(NSString*)updVer;
 @end
 @implementation LCGCell
 - (void)layoutSubviews{
@@ -350,6 +416,9 @@ static void LCGLaunch(NSDictionary *app){
     }
     if(self.cols<=2)self.verLabel.hidden=NO;
     self.dot.frame=CGRectMake(W-16,8,10,10);
+    [self.updLabel sizeToFit];
+    CGFloat uw=self.updLabel.bounds.size.width+12;
+    self.updLabel.frame=CGRectMake(W-uw-6,6,uw,16);
 }
 - (instancetype)initWithFrame:(CGRect)f{
     if((self=[super initWithFrame:f])){
@@ -368,7 +437,13 @@ static void LCGLaunch(NSDictionary *app){
         _verLabel=[UILabel new]; _verLabel.lineBreakMode=NSLineBreakByTruncatingTail; _verLabel.opaque=NO;
         _dot=[UIView new]; _dot.backgroundColor=UIColor.systemRedColor;
         _dot.layer.cornerRadius=5; _dot.hidden=YES;
-        for(UIView *v in @[_iconView,_nameLabel,_verLabel,_dot])[self.contentView addSubview:v];
+        _updLabel=[UILabel new]; _updLabel.hidden=YES;
+        _updLabel.font=[UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+        _updLabel.textColor=UIColor.whiteColor; _updLabel.textAlignment=NSTextAlignmentCenter;
+        _updLabel.backgroundColor=UIColor.systemRedColor;
+        _updLabel.layer.cornerRadius=8; _updLabel.layer.cornerCurve=kCACornerCurveContinuous;
+        _updLabel.clipsToBounds=YES;
+        for(UIView *v in @[_iconView,_nameLabel,_verLabel,_dot,_updLabel])[self.contentView addSubview:v];
     }
     return self;
 }
@@ -376,7 +451,7 @@ static void LCGLaunch(NSDictionary *app){
     [super setHighlighted:h];
     self.contentView.alpha=h?0.82:1.0; // 原生按压变暗反馈
 }
-- (void)configure:(NSDictionary*)app columns:(NSInteger)cols hasUpdate:(BOOL)upd{
+- (void)configure:(NSDictionary*)app columns:(NSInteger)cols updateVersion:(NSString*)updVer{
     self.cols=cols;
     self.appPath=SafeString(app[@"path"]);
     UIImage *icon=LCGIconMemory(self.appPath); // 只查内存:滚动中不在主线程读盘解码(首屏已预热)
@@ -406,7 +481,11 @@ static void LCGLaunch(NSDictionary *app){
     self.contentView.layer.opaque=(cols<=2);
     self.nameLabel.text=SafeString(app[@"name"])?:@"";
     self.verLabel.text=SafeString(app[@"version"])?:@"";
-    self.dot.hidden=!upd;
+    BOOL hasUpd=updVer!=nil;
+    BOOL pill=hasUpd&&LCGUpdateBadgeStyle()==1&&updVer.length;
+    self.dot.hidden=!hasUpd||pill;
+    self.updLabel.hidden=!pill;
+    self.updLabel.text=pill?updVer:nil;
     BOOL dark=(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark);
     self.nameLabel.textColor=dark?UIColor.whiteColor:[UIColor colorWithWhite:0.12 alpha:1];
     self.verLabel.textColor=dark?[UIColor colorWithWhite:0.75 alpha:1]:[UIColor colorWithWhite:0.42 alpha:1];
@@ -434,8 +513,9 @@ static void LCGLaunch(NSDictionary *app){
 @property CGFloat searchReveal; @property BOOL adjustingOffset; @property BOOL scanning; @property CGSize lastLayoutSize; @property BOOL wasAtTop;
 @property CGFloat kbBottomInset; @property BOOL searchMode; @property UIButton *closeBtn; @property UIView *searchCover; @property BOOL hidNavBar; @property NSArray *savedLeftItems,*savedRightItems; @property UIImageView *wallView; @property UIVisualEffectView *wallBlur; @property CGFloat preKbOffsetY; @property BOOL kbActive; @property BOOL userScrolledDuringKb; @property CGFloat lastScrolled;
 @property UILongPressGestureRecognizer *titleLP,*dragLP; @property UIButton *searchTapBtn;
-@property CGFloat laidW,laidH,laidReveal,laidKb,laidSafeTop; @property BOOL laidSearch,laidOnce,exitingSearch; @property CGFloat preSearchOffsetY;
+@property CGFloat laidW,laidH,laidReveal,laidKb,laidSafeTop; @property NSString *dirSig; @property BOOL laidSearch,laidOnce,exitingSearch; @property CGFloat preSearchOffsetY;
 - (void)reloadApps:(BOOL)force;
+- (void)checkAppsChanged;
 - (void)applyColumns;
 - (void)showSettings;
 - (void)exitSearchMode;
@@ -539,8 +619,8 @@ static void LCGLaunch(NSDictionary *app){
     _dragLP.minimumPressDuration=0.35; _dragLP.delegate=self;
     [_cv addGestureRecognizer:_dragLP];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updatesChanged)
-        name:@"LCGridNoUpdates" object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshAppsNote)
+        name:@"LCUCUpdatesChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshAppsNote:)
         name:@"LCGRefreshApps" object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(kbWillShow:)
         name:UIKeyboardWillShowNotification object:nil];
@@ -804,6 +884,8 @@ static void LCGLaunch(NSDictionary *app){
 - (void)viewWillAppear:(BOOL)animated{
     [super viewWillAppear:animated];
     _laidOnce=NO; [self applyHeaderLayout]; // 回到App页时安全区/几何可能已变,强制重排
+    [self checkAppsChanged]; // 别处装完App切回来,立即出现,不用杀后台
+    gLCGUpdates=nil; gLCGUpdatesStamp=0; if(self.loaded)[self.cv reloadData];
 }
 - (void)viewWillDisappear:(BOOL)animated{
     [super viewWillDisappear:animated];
@@ -971,12 +1053,21 @@ static void LCGLaunch(NSDictionary *app){
     }
 }
 - (void)searchChanged:(UITextField*)tf{ if([self.query isEqualToString:tf.text?:@""])return; self.query=tf.text?:@""; [self applyQuery]; }
-- (void)updatesChanged{ if(self.loaded)[self.cv reloadData]; }
-- (void)refreshAppsNote{ [self reloadApps:YES]; }
+- (void)updatesChanged{ gLCGUpdates=nil; gLCGUpdatesStamp=0; if(self.loaded)[self.cv reloadData]; }
+- (void)refreshAppsNote:(NSNotification*)n{ if([n.userInfo[@"force"] boolValue]||!self.loaded)[self reloadApps:YES]; else [self checkAppsChanged]; }
 - (void)applyColumns{
     self.columns=LCGColumns();
     [self.cv.collectionViewLayout invalidateLayout];
     [self.cv reloadData];
+}
+- (void)checkAppsChanged{
+    if(!self.loaded||self.scanning)return;
+    NSString *sig=LCGDirSignature();
+    if(self.dirSig&&[sig isEqualToString:self.dirSig])return;
+    [self reloadApps:YES];
+    // 安装中途目录先出现、Info.plist 后写完:1.5s 后再查一次签名兜底
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.5*NSEC_PER_SEC)),
+        dispatch_get_main_queue(),^{ [self checkAppsChanged]; });
 }
 - (void)reloadApps:(BOOL)force{
     // 先用落盘缓存立即上屏(杀后台重进不等扫描),后台扫完再刷新并更新缓存
@@ -998,7 +1089,7 @@ static void LCGLaunch(NSDictionary *app){
         for(NSDictionary *a in LCGScanApps()) if(![a[@"hidden"] boolValue]&&SafeString(a[@"folder"]).length)[list addObject:a];
         [list sortUsingComparator:^NSComparisonResult(NSDictionary *x,NSDictionary *y){
             return [SafeStringOr(x[@"name"],@"") localizedStandardCompare:SafeStringOr(y[@"name"],@"")];}];
-        self.allApps=list; self.loaded=YES; [self applyQuery];
+        self.allApps=list; self.loaded=YES; self.dirSig=LCGDirSignature(); [self applyQuery];
         LCGCacheWrite(LCGColumns(),list);
         return;
     }
@@ -1013,6 +1104,7 @@ static void LCGLaunch(NSDictionary *app){
         }
     }
     self.scanning=YES;
+    NSString *sigAtScan=LCGDirSignature();
     // 扫描放后台（读 Info.plist），回主线程刷；隐藏 App 不显示，同原版
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         NSMutableArray *list=[NSMutableArray array];
@@ -1026,6 +1118,7 @@ static void LCGLaunch(NSDictionary *app){
         LCGCacheWrite(LCGColumns(),list);
         dispatch_async(dispatch_get_main_queue(),^{
             self.scanning=NO;
+            self.dirSig=sigAtScan;
             if(!self.view.window&&!self.parentViewController)return;
             self.allApps=list; self.loaded=YES; [self applyQuery];
             for(NSDictionary *a in list)LCGIconLoadAsync(SafeString(a[@"path"]),nil);
@@ -1076,8 +1169,9 @@ static void LCGLaunch(NSDictionary *app){
     LCGCell *cell=[cv dequeueReusableCellWithReuseIdentifier:@"g" forIndexPath:ip];
     NSDictionary *app=ip.item<(NSInteger)self.apps.count?self.apps[ip.item]:@{};
     NSString *bid=SafeString(app[@"bundleId"]), *cf=SafeString(app[@"cfBundleId"]);
-    BOOL upd=NO; (void)bid;(void)cf;
-    [cell configure:app columns:self.columns hasUpdate:upd];
+    NSDictionary *updates=LCGUpdates();
+    NSString *updVer=(bid?updates[bid]:nil)?:(cf?updates[cf]:nil);
+    [cell configure:app columns:self.columns updateVersion:updVer];
     return cell;
 }
 - (void)collectionView:(UICollectionView*)cv didSelectItemAtIndexPath:(NSIndexPath*)ip{
@@ -1283,7 +1377,7 @@ static void LCGUpdateNativeTitleRect(UIViewController *host){
         }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"恢复默认排序" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         [UD() removeObjectForKey:@"LCGrid.order"];
-        [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil];
+        [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil userInfo:@{@"force":@YES}];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"刷新 App 列表" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil];
@@ -1390,6 +1484,7 @@ static void LCGTick(void){
                 }
                 if(host.view.subviews.lastObject!=g.view)[host.view bringSubviewToFront:g.view];
                 if(g.columns!=cols)[g applyColumns];
+                [g checkAppsChanged]; // 新装App不用杀后台,目录变了立即刷
                 if(g.searchMode)[g enforceSearchChrome];
             }
         }
@@ -1475,6 +1570,29 @@ static void LCGStart(void){
             UIViewController *host=w?LCGFindHost(w.rootViewController):nil;
             LCGVC *g=host?objc_getAssociatedObject(host,kLCGAssoc):nil;
             if(g&&tf!=g.searchField){ g.query=tf.text?:@""; [g applyQuery]; } // 自带搜索框走searchChanged,不重复reload
+        }];
+        // 监听 Applications 目录变化:装/卸App当场刷新,不等切页/杀后台
+        for(NSString *dir in LCGAppDirs()){
+            int fd=open(dir.fileSystemRepresentation,O_EVTONLY);
+            if(fd<0)continue;
+            dispatch_source_t src=dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE,fd,
+                DISPATCH_VNODE_WRITE|DISPATCH_VNODE_DELETE|DISPATCH_VNODE_RENAME,
+                dispatch_get_main_queue());
+            dispatch_source_set_event_handler(src,^{
+                static NSTimeInterval lastFire=0;
+                NSTimeInterval now=NSDate.date.timeIntervalSince1970;
+                if(now-lastFire<0.3)return; lastFire=now; // 安装写多次,合并
+                [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.5*NSEC_PER_SEC)),
+                    dispatch_get_main_queue(),^{
+                    [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil];});
+            });
+            dispatch_source_set_cancel_handler(src,^{ close(fd); });
+            dispatch_resume(src);
+        }
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+            [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil];
         }];
         LCG_LOG(@"grid watcher started cols=%ld",(long)LCGColumns());
     });
