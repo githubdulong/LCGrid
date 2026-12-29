@@ -14,8 +14,10 @@ A LiveContainer plugin that turns the app list into a 1–6 column grid, loads i
   **Native-style search**: the search field is hidden by default and revealed by pulling down; scrolling up collapses the search bar first while cards stay put, then scrolls the cards; tapping search moves it to the top with the keyboard and an X to close; dismissing the keyboard settles the page back to the top; empty results show "No results".
 - **原生滚动手感**：大标题和搜索框随内容上滑渐隐，卡片可滚到半透明顶栏/底栏下方；下拉回弹靠上，不停在空白区；横竖屏切换不卡死、不变形；其他 Tab 正常切换。
   **Native scrolling**: the large title and search field fade as you scroll, cards pass under the translucent top and bottom bars, pull-down bounces back to the top, rotation does not freeze or deform the grid, and other tabs keep switching normally.
-- **长按拖拽排序**：长按卡片拖动排序，顺序持久化保存，设置里可恢复默认排序。没有长按重命名。
-  **Drag to reorder**: long-press a card to drag it; the order persists and can be reset in settings. No long-press rename.
+- **原生长按菜单**：2–6 列长按卡片弹出原生菜单（Bundle ID、打开数据文件夹、启动、添加到主屏幕、设置、卸载），优先触发 LiveContainer 原生菜单动作；只改排版，原生功能全保留。
+  **Native long-press menu**: long-pressing a card in 2–6 columns brings up the native menu (bundle ID, open data folder, launch, add to Home Screen, settings, uninstall), triggering LiveContainer's own menu actions first; only the layout changes, native features stay intact.
+- **长按拖拽排序**：长按后拖动排序（原生 drag/drop，与长按菜单共存），顺序持久化保存，设置里可恢复默认排序。没有长按重命名。
+  **Drag to reorder**: long-press and drag to reorder (native drag/drop, coexists with the long-press menu); the order persists and can be reset in settings. No long-press rename.
 - **更换背景壁纸**：设置里选图作背景（带模糊），可移除，重启保留。
   **Wallpaper**: pick an image as the background (blurred) in settings, remove it anytime; it persists across launches.
 - **新装 App 立即出现**：监听 App 目录变化，安装/卸载/覆盖装完成当场刷新列表，不用杀后台重进。
