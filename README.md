@@ -18,6 +18,10 @@ A LiveContainer plugin that turns the app list into a 1–6 column grid, loads i
   **Drag to reorder**: long-press a card to drag it; the order persists and can be reset in settings. No long-press rename.
 - **更换背景壁纸**：设置里选图作背景（带模糊），可移除，重启保留。
   **Wallpaper**: pick an image as the background (blurred) in settings, remove it anytime; it persists across launches.
+- **新装 App 立即出现**：监听 App 目录变化，安装/卸载/覆盖装完成当场刷新列表，不用杀后台重进。
+  **New installs appear immediately**: the app folder is watched, so installing, removing or overwriting an app refreshes the grid on the spot — no force-quit needed.
+- **更新标签**：装有更新检测插件时，有更新的 App 卡片右上角显示红点（或按其设置显示版本号标签），数据实时同步。
+  **Update badge**: with the update-checker plugin installed, apps with an available update show a red dot (or a version pill, following its setting) at the card's top-right, kept in sync live.
 - 点卡片走 LiveContainer 原生启动方式打开 App；隐藏的 App 不显示；底部显示 App 总数。
   Tapping a card launches the app through LiveContainer's native launch path; hidden apps stay hidden; the footer shows the app count.
 - 只在 LiveContainer 本体进程工作，guest App / SideStore / 扩展里不装载。
