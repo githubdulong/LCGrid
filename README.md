@@ -22,8 +22,10 @@ A LiveContainer plugin that turns the app list into a 1–6 column grid, loads i
   **Wallpaper**: pick an image as the background (blurred) in settings, remove it anytime; it persists across launches.
 - **新装 App 立即出现**：监听 App 目录变化，安装/卸载/覆盖装完成当场刷新列表，不用杀后台重进。
   **New installs appear immediately**: the app folder is watched, so installing, removing or overwriting an app refreshes the grid on the spot — no force-quit needed.
-- **更新标签**：装有更新检测插件时，有更新的 App 图标右上角显示同款徽标：红圆白边感叹号，或按其设置显示版本号红胶囊；点徽标打开更新检测插件原生菜单，数据实时同步。
-  **Native badges**: shared-app curved arrow, JIT bolt, 32-bit and locked badges are preserved with native order, colors and conditions (1-2 columns after the name like the native banner; 3-6 columns at the icon bottom-right like the native grid). **Update badge**: with the update-checker plugin installed, apps with an available update show the same badge at the icon's top-right: a red circle with a white exclamation mark, or a red version pill following its setting; tapping the badge opens the update checker's native menu, kept in sync live.
+- **原生角标**：共享弯箭头、JIT 闪电、32 位、锁定角标按原生顺序、颜色与条件保留（1–2 列在名称后，同原生列表；3–6 列在图标右下，同原生网格）。
+  **Native badges**: shared-app curved arrow, JIT bolt, 32-bit and locked badges are preserved with native order, colors and conditions (1–2 columns after the name like the native banner; 3–6 columns at the icon bottom-right like the native grid).
+- **兼容 LCUpdateChecker**：装有 LCUpdateChecker 时，有更新的 App 图标右上角显示同款徽标：红圆白边感叹号，或按其设置显示版本号红胶囊；点徽标打开 LCUpdateChecker 原生菜单更新，数据实时同步。
+  **LCUpdateChecker compatible**: with LCUpdateChecker installed, apps with an available update show the same badge at the icon's top-right: a red circle with a white exclamation mark, or a red version pill following its setting; tapping the badge opens LCUpdateChecker's native menu to update, kept in sync live.
 - **隐藏 App 按原生显示**：严格隐藏开时解锁后才出现「隐藏的 App」区；关时未解锁显示骨架占位、点按解锁，计数三击解锁，解锁状态与原生共用。
   **Hidden apps follow stock behavior**: with strict hiding on, the Hidden Apps section appears only after unlocking; with it off, locked hidden apps show as skeletons and tapping unlocks, triple-tapping the counter also unlocks, and the unlocked state is shared with stock LiveContainer.
 - 点卡片走 LiveContainer 原生启动方式打开 App；列表末尾（最后一个 App 下面）显示 App 总数，随列表滚动（未解锁不计隐藏 App，同原生）。
@@ -33,14 +35,13 @@ A LiveContainer plugin that turns the app list into a 1–6 column grid, loads i
 
 ## 设置入口 / Settings
 
-**长按「App」标题文字**弹出排列设置（1 列原版布局时同样长按原生 App 标题呼出；上滑后的中央小标题也可以长按）。设置里可以：
+**长按「App」标题文字**弹出 LCGrid 设置（1 列原版布局时同样长按原生 App 标题呼出；上滑后的中央小标题也可以长按），触发时有一次震动反馈。设置窗是磨砂半透明卡片，尖角指向 App 标题并与卡片连成一体，明亮模式偏白、暗黑模式偏黑，底下内容隐约透出；弹出/收回是 iOS 弹簧动画，点窗外收回。设置里可以：
 
-**Long-press the "App" title** to open layout settings (in 1-column stock layout, long-press the stock App title the same way; the small centered title after scrolling up also works). In settings you can:
+**Long-press the "App" title** to open LCGrid settings (in 1-column stock layout, long-press the stock App title the same way; the small centered title after scrolling up also works), with a haptic tap when it triggers. The settings card is frosted and translucent, its arrow points at the App title and is one piece with the card — whiter in light mode, darker in dark mode, with the content faintly showing through; it springs in and out with iOS-style animation and dismisses on an outside tap. In settings you can:
 
-- 选 1–6 列 / Pick 1–6 columns
+- 用分段控件选 1–6 列 / Pick 1–6 columns with the segmented control
 - 更换 / 移除背景壁纸 / Change or remove the wallpaper
 - 恢复默认排序 / Reset the app order
-- 刷新 App 列表 / Refresh the app list
 
 ## 安装 / Install
 
