@@ -379,6 +379,24 @@ static void LCGLaunch(NSDictionary *app){
     }];
 }
 
+// ---------- 计数页脚(列表末尾,随内容滚动,不固定) ----------
+@interface LCGFooterView : UICollectionReusableView
+@property UILabel *label;
+@end
+@implementation LCGFooterView
+- (instancetype)initWithFrame:(CGRect)f{
+    if((self=[super initWithFrame:f])){
+        _label=[UILabel new];
+        _label.textAlignment=NSTextAlignmentCenter;
+        _label.font=[UIFont systemFontOfSize:13];
+        _label.textColor=UIColor.secondaryLabelColor;
+        _label.userInteractionEnabled=YES; // 原生:计数三击解锁隐藏 App
+        [self addSubview:_label];
+    }
+    return self;
+}
+- (void)layoutSubviews{ [super layoutSubviews]; _label.frame=self.bounds; }
+@end
 // ---------- 卡片 ----------
 @interface LCGCell : UICollectionViewCell
 @property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel,*dot;
@@ -602,7 +620,7 @@ static void LCGInstallBannerHook(void){
     LCG_LOG(@"banner hook installed %@",NSStringFromClass(cls));
 }
 @interface LCGVC : UIViewController <UICollectionViewDataSource,UICollectionViewDelegateFlowLayout,UICollectionViewDataSourcePrefetching,UICollectionViewDragDelegate,UICollectionViewDropDelegate,UITextFieldDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate,UIGestureRecognizerDelegate>
-@property UICollectionView *cv; @property UILabel *footer; @property UILabel *titleLabel; @property UILabel *smallTitle; @property UITextField *searchField; @property UIView *headerView; @property CGFloat lastSafeTop; @property CGFloat lastSmallAlpha;
+@property UICollectionView *cv; @property NSString *footerText; @property UILabel *titleLabel; @property UILabel *smallTitle; @property UITextField *searchField; @property UIView *headerView; @property CGFloat lastSafeTop; @property CGFloat lastSmallAlpha;
 @property NSArray<NSDictionary*> *allApps,*apps; @property NSString *query;
 @property NSInteger columns; @property BOOL loaded;
 // 搜索抽屉展开量 0..52:默认隐藏(同原生 searchable),下拉展开,上滚先收起再滚卡片
@@ -636,13 +654,8 @@ static void LCGInstallBannerHook(void){
     _cv.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     _cv.keyboardDismissMode=UIScrollViewKeyboardDismissModeOnDrag;
     [_cv registerClass:LCGCell.class forCellWithReuseIdentifier:@"g"];
-    _footer=[UILabel new];
-    _footer.textAlignment=NSTextAlignmentCenter;
-    _footer.font=[UIFont systemFontOfSize:13];
-    _footer.textColor=UIColor.secondaryLabelColor;
-    _footer.userInteractionEnabled=YES; // 原生:计数三击解锁隐藏 App
-    UITapGestureRecognizer *footTap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(unlockHiddenApps)];
-    footTap.numberOfTapsRequired=3; [_footer addGestureRecognizer:footTap];
+    // 计数在列表最末尾(最后一个 App 下面),随列表滚动/回弹,不固定在屏幕上
+    [_cv registerClass:LCGFooterView.class forSupplementaryViewOfKind:UICollectionElementKindSectionFooter withReuseIdentifier:@"foot"];
     _titleLabel=[UILabel new]; _titleLabel.text=@"App";
     _titleLabel.font=[UIFont systemFontOfSize:34 weight:UIFontWeightBold];
     _titleLabel.textColor=UIColor.labelColor;
@@ -676,7 +689,7 @@ static void LCGInstallBannerHook(void){
     _smallTitle.font=[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     _smallTitle.textColor=UIColor.labelColor; _smallTitle.textAlignment=NSTextAlignmentCenter;
     _smallTitle.alpha=0; _smallTitle.userInteractionEnabled=NO; _titleLabel.userInteractionEnabled=NO;
-    [self.view addSubview:_cv]; [self.view addSubview:_footer];
+    [self.view addSubview:_cv];
     // 大标题+搜索放进单一头部容器(滚动内容顶部),整体随滚动移动,内部相对位置恒定,
     // 不再分别定位/变换,杜绝搜索与卡片重叠、与标题间距漂移(同原生)
     _headerView=[UIView new]; _headerView.backgroundColor=UIColor.clearColor; _headerView.clipsToBounds=NO; // 抽屉式露出搜索框,不裁切半展开状态
@@ -768,7 +781,6 @@ static void LCGInstallBannerHook(void){
         _searchTapBtn.hidden=YES;
     }
     _smallTitle.frame=CGRectMake(W/2-32,safeTop+8,64,36);
-    _footer.frame=CGRectMake(0,H-118,W,24);
     _searchCover.frame=CGRectMake(0,0,W,safeTop+52);
     if(_searchMode){
         _closeBtn.frame=CGRectMake(W-54,safeTop+1,38,38);
@@ -1050,8 +1062,6 @@ static void LCGInstallBannerHook(void){
     _lastScrolled=scrolled;
     CGFloat small=_searchMode?0:MAX(0,MIN(1,(scrolled-44)/20.0));
     if(fabs(small-_lastSmallAlpha)>0.01){ _lastSmallAlpha=small; _smallTitle.alpha=small; }
-    CGFloat foot=MAX(0,MIN(1,1-scrolled/60.0));
-    if(fabs(foot-_footer.alpha)>0.01)_footer.alpha=foot;
     CGFloat tA=MAX(0,MIN(1,1-scrolled/40.0));
     if(fabs(tA-_titleLabel.alpha)>0.01)_titleLabel.alpha=tA;
     if(!_searchMode){
@@ -1342,7 +1352,7 @@ static void LCGInstallBannerHook(void){
     self.apps=display;
     _cv.dragInteractionEnabled=!q.length&&!_searchMode;
     NSUInteger count=unlocked?visible.count+hidden.count:visible.count;
-    self.footer.text=(q.length&&!count)?@"无结果":
+    self.footerText=(q.length&&!count)?@"无结果":
         [NSString stringWithFormat:@"共 %lu 个 App",(unsigned long)count];
     [self.cv reloadData];
     if(_searchMode&&!_userScrolledDuringKb){
@@ -1352,6 +1362,18 @@ static void LCGInstallBannerHook(void){
 }
 - (NSInteger)collectionView:(UICollectionView*)cv numberOfItemsInSection:(NSInteger)s{
     return (NSInteger)self.apps.count;
+}
+- (CGSize)collectionView:(UICollectionView*)cv layout:(UICollectionViewLayout*)l referenceSizeForFooterInSection:(NSInteger)s{
+    return CGSizeMake(MAX(1,cv.bounds.size.width-36),44);
+}
+- (UICollectionReusableView*)collectionView:(UICollectionView*)cv viewForSupplementaryElementOfKind:(NSString*)kind atIndexPath:(NSIndexPath*)ip{
+    LCGFooterView *v=[cv dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"foot" forIndexPath:ip];
+    v.label.text=self.footerText;
+    if(!v.label.gestureRecognizers.count){
+        UITapGestureRecognizer *t=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(unlockHiddenApps)];
+        t.numberOfTapsRequired=3; [v.label addGestureRecognizer:t];
+    }
+    return v;
 }
 - (CGSize)collectionView:(UICollectionView*)cv layout:(UICollectionViewLayout*)l sizeForItemAtIndexPath:(NSIndexPath*)ip{
     if(ip.item<(NSInteger)self.apps.count){
