@@ -19,7 +19,17 @@ static NSUserDefaults *UD(void){return NSUserDefaults.standardUserDefaults;}
 #define LCG_LOG(...) NSLog(@"[LCGrid] " __VA_ARGS__)
 @interface NSUserDefaults (LCGridAccess)
 + (NSString *)lcAppGroupPath;
++ (NSUserDefaults *)lcSharedDefaults;
 @end
+// 更新检测插件的 UD 是 lcSharedDefaults,不是 standardUserDefaults;
+// 只读它的数据时必须走同一份,读 standard 只会读到空/旧残留
+static NSUserDefaults *LCGSharedUD(void){
+    if([NSUserDefaults respondsToSelector:@selector(lcSharedDefaults)]){
+        NSUserDefaults *d=NSUserDefaults.lcSharedDefaults;
+        if(d)return d;
+    }
+    return NSUserDefaults.standardUserDefaults;
+}
 static NSString *LCGDocuments(void){
     const char *h=getenv("LC_HOME_PATH");
     if(h){NSString *home=[NSString stringWithUTF8String:h];
@@ -91,6 +101,7 @@ static NSString *LCGDirSignature(void){
 // 只读不写,不依赖对方插件在不在;没有数据就没有标签。
 static NSDictionary<NSString*,NSString*> *gLCGUpdates=nil;
 static NSTimeInterval gLCGUpdatesStamp=0;
+static NSTimeInterval gLCGUpdatesCheckedAt=0;
 static NSDictionary<NSString*,NSString*> *LCGUpdates(void){
     NSMutableArray *paths=[NSMutableArray array];
     NSString *docs=LCGDocuments();
@@ -105,26 +116,33 @@ static NSDictionary<NSString*,NSString*> *LCGUpdates(void){
         NSDate *m=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil][NSFileModificationDate];
         if(m)stamp=MAX(stamp,m.timeIntervalSince1970);
     }
-    if(gLCGUpdates&&stamp<=gLCGUpdatesStamp)return gLCGUpdates;
+    // 缓存只认文件 mtime 会漏 UD 侧更新:2 秒 TTL 兜底重读(通知/viewWillAppear 仍即时失效)
+    NSTimeInterval now=NSDate.date.timeIntervalSince1970;
+    if(gLCGUpdates&&stamp<=gLCGUpdatesStamp&&now-gLCGUpdatesCheckedAt<2)return gLCGUpdates;
+    gLCGUpdatesCheckedAt=now;
     NSMutableDictionary *out=[NSMutableDictionary dictionary];
+    // 合并口径:共享表文件在前、lcSharedDefaults 最后覆盖(同更新检测写入的权威份);
+    // 旧版 standard UD 第一份且先到先得,旧残留会盖掉新结果
     NSMutableArray *lists=[NSMutableArray array];
-    id ud=[UD() objectForKey:@"LCUC.cachedUpdates"];
-    if([ud isKindOfClass:NSArray.class])[lists addObject:ud];
     for(NSString *path in paths){
         NSDictionary *d=[NSDictionary dictionaryWithContentsOfFile:path];
         id v=[d isKindOfClass:NSDictionary.class]?d[@"LCUC.cachedUpdates"]:nil;
         if([v isKindOfClass:NSArray.class])[lists addObject:v];
     }
-    for(NSArray *list in lists)for(id e in list){
+    id ud=[LCGSharedUD() objectForKey:@"LCUC.cachedUpdates"];
+    if([ud isKindOfClass:NSArray.class])[lists addObject:ud];
+    // 权威份(最后一份)整体为准:它没有的 bid 就是已清除,不被旧文件复活
+    NSArray *auth=lists.lastObject;
+    for(id e in auth?:@[]){
         if(![e isKindOfClass:NSDictionary.class])continue;
         NSString *bid=SafeString(e[@"bundleId"]);
-        if(bid.length&&!out[bid])out[bid]=SafeString(e[@"latestVersion"])?:@"";
+        if(bid.length)out[bid]=SafeString(e[@"latestVersion"])?:@"";
     }
     gLCGUpdates=[out copy]; gLCGUpdatesStamp=stamp;
     return gLCGUpdates;
 }
 static NSInteger LCGUpdateBadgeStyle(void){ // 0红点 1版本号,与更新检测插件设置同口径
-    id v=[UD() objectForKey:@"LCUC.badgeStyle"];
+    id v=[LCGSharedUD() objectForKey:@"LCUC.badgeStyle"];
     return [v isKindOfClass:NSNumber.class]?MAX(0,MIN(1,[v integerValue])):0;
 }
 
