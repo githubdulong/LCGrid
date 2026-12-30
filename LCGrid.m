@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <fcntl.h>
 #import <unistd.h>
@@ -560,6 +561,46 @@ static void LCGLaunch(NSDictionary *app){
     return [super hitTest:pt withEvent:e];
 }
 @end
+static NSMutableArray *gLCGBannerVCs=nil;
+static void LCGRegisterBannerVC(id vc){
+    if(!vc)return;
+    if(!gLCGBannerVCs)gLCGBannerVCs=[NSMutableArray array];
+    if(![gLCGBannerVCs containsObject:vc]){
+        [gLCGBannerVCs addObject:vc];
+        if(gLCGBannerVCs.count>300)[gLCGBannerVCs removeObjectAtIndex:0];
+    }
+}
+static void (*LCGOrigBannerDidLoad)(id,SEL)=NULL;
+static void LCGBannerDidLoad(id self_,SEL _cmd){
+    if(LCGOrigBannerDidLoad)LCGOrigBannerDidLoad(self_,_cmd);
+    @try{ LCGRegisterBannerVC(self_); }@catch(NSException *e){}
+}
+static void LCGInstallBannerHook(void){
+    static BOOL done=NO; if(done)return;
+    // Swift 类名带模块前缀,按后缀找 LCAppBannerViewController
+    Class cls=objc_getClass("LiveContainerSwiftUI.LCAppBannerViewController");
+    if(!cls){
+        unsigned int n=0; Class *list=objc_copyClassList(&n);
+        for(unsigned int i=0;i<n;i++){
+            NSString *name=NSStringFromClass(list[i]);
+            if([name hasSuffix:@"LCAppBannerViewController"]){ cls=list[i]; break; }
+        }
+        free(list);
+    }
+    if(!cls)return; // 类还没加载,下次 tick 再试
+    Method m=class_getInstanceMethod(cls,@selector(viewDidLoad));
+    if(!m)return;
+    if(class_getMethodImplementation(cls,@selector(viewDidLoad))==
+       class_getMethodImplementation(UIViewController.class,@selector(viewDidLoad))){
+        class_addMethod(cls,@selector(viewDidLoad),(IMP)LCGBannerDidLoad,"v@:");
+        LCGOrigBannerDidLoad=(void*)class_getMethodImplementation(UIViewController.class,@selector(viewDidLoad));
+    }else{
+        LCGOrigBannerDidLoad=(void*)method_getImplementation(m);
+        method_setImplementation(m,(IMP)LCGBannerDidLoad);
+    }
+    done=YES;
+    LCG_LOG(@"banner hook installed %@",NSStringFromClass(cls));
+}
 @interface LCGVC : UIViewController <UICollectionViewDataSource,UICollectionViewDelegateFlowLayout,UICollectionViewDataSourcePrefetching,UICollectionViewDragDelegate,UICollectionViewDropDelegate,UITextFieldDelegate,UIImagePickerControllerDelegate,UINavigationControllerDelegate,UIGestureRecognizerDelegate>
 @property UICollectionView *cv; @property UILabel *footer; @property UILabel *titleLabel; @property UILabel *smallTitle; @property UITextField *searchField; @property UIView *headerView; @property CGFloat lastSafeTop; @property CGFloat lastSmallAlpha;
 @property NSArray<NSDictionary*> *allApps,*apps; @property NSString *query;
@@ -568,6 +609,7 @@ static void LCGLaunch(NSDictionary *app){
 @property CGFloat searchReveal; @property BOOL adjustingOffset; @property BOOL scanning; @property CGSize lastLayoutSize; @property BOOL wasAtTop;
 @property CGFloat kbBottomInset; @property BOOL searchMode; @property UIButton *closeBtn; @property UIView *searchCover; @property BOOL hidNavBar; @property NSArray *savedLeftItems,*savedRightItems; @property UIImageView *wallView; @property UIVisualEffectView *wallBlur; @property CGFloat preKbOffsetY; @property BOOL kbActive; @property BOOL userScrolledDuringKb; @property CGFloat lastScrolled;
 @property UILongPressGestureRecognizer *titleLP,*dragLP; @property UIButton *searchTapBtn;
+@property id menuBannerVC; @property UIScrollView *menuScrollView; @property CGPoint menuSavedOffset; @property BOOL menuScrolledNative;
 @property CGFloat laidW,laidH,laidReveal,laidKb,laidSafeTop; @property BOOL hiddenUnlocked; @property NSString *dirSig; @property BOOL laidSearch,laidOnce,exitingSearch; @property CGFloat preSearchOffsetY;
 - (void)reloadApps:(BOOL)force;
 - (void)checkAppsChanged;
@@ -1344,108 +1386,138 @@ static void LCGLaunch(NSDictionary *app){
 }
 
 // ---------- 原生长按菜单 ----------
-// 只改排版,原生全保留:长按菜单直接取原生 LC 自己的菜单对象
-// (banner 的 UIContextMenuInteraction / 原生网格 collectionView delegate),
-// 菜单里的设置就是原生 LCAppSettingsView 页。找不到原生菜单就不弹,
-// 绝不自造菜单/设置页冒充原生。
-- (BOOL)lcgMenu:(UIMenu*)menu matchesApp:(NSDictionary*)app{
-    if(!menu)return NO;
-    NSMutableSet *ids=[NSMutableSet set];
-    for(NSString *k in @[@"folder",@"bundleId",@"cfBundleId"])
-        if(SafeString(app[k]).length)[ids addObject:SafeString(app[k])];
-    if(SafeString(app[@"path"]).length)[ids addObject:SafeString(app[@"path"]).lastPathComponent];
-    NSMutableArray *stack=[NSMutableArray arrayWithObject:menu];
+// 只改排版,原生全保留:长按菜单直接用原生 banner VC 自己的
+// UIContextMenuConfiguration(菜单/设置页/数据文件夹全是原生动作)。
+// v1.0.3 取不到菜单根因:原生列表是 ScrollView+LazyVStack,离屏 App 的
+// banner 根本没实例化;且旧逻辑靠 KVC 抽 menu 再按标题匹配,任一步失败
+// 就返回 nil 不弹。现三路并行:①hook banner VC viewDidLoad 注册表
+// (保留 VC,离屏后菜单动作仍可用) ②按 banner 标签文本匹配 App
+// ③注册表没有就滚动原生列表物化该 banner,菜单结束恢复原 offset。
+- (NSArray<NSString*>*)lcgTextsInView:(UIView*)root{
+    NSMutableArray *texts=[NSMutableArray array];
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:root];
     while(stack.count){
-        UIMenuElement *el=stack.lastObject; [stack removeLastObject];
-        if(el.title.length&&[ids containsObject:el.title])return YES;
-        if([el isKindOfClass:UIMenu.class])[stack addObjectsFromArray:((UIMenu*)el).children];
+        UIView *v=stack.lastObject; [stack removeLastObject];
+        for(UIView *sub in v.subviews)[stack addObject:sub];
+        if([v isKindOfClass:UILabel.class]&&((UILabel*)v).text.length)[texts addObject:((UILabel*)v).text];
+        if(v.accessibilityLabel.length)[texts addObject:v.accessibilityLabel];
     }
+    return texts;
+}
+- (BOOL)lcgBannerVC:(UIViewController*)vc matchesApp:(NSDictionary*)app{
+    if(!vc.isViewLoaded)return NO;
+    NSArray<NSString*> *texts=[self lcgTextsInView:vc.view];
+    if(!texts.count)return NO;
+    NSString *joined=[texts componentsJoinedByString:@"\n"];
+    for(NSString *k in @[@"bundleId",@"cfBundleId"]){
+        NSString *bid=SafeString(app[k]);
+        if(bid.length&&[joined containsString:bid])return YES;
+    }
+    NSString *folder=SafeString(app[@"folder"]);
+    if(folder.length&&[joined containsString:folder])return YES;
+    // 名称+版本双命中才认(单名称会撞同名 App)
+    NSString *name=SafeString(app[@"name"]),*ver=SafeString(app[@"version"]);
+    if(name.length&&ver.length&&[joined containsString:name]&&[joined containsString:ver])return YES;
     return NO;
 }
-- (UIMenu*)lcgMenuFromConfiguration:(UIContextMenuConfiguration*)cfg app:(NSDictionary*)app{
-    if(!cfg)return nil;
-    UIMenu *menu=nil;
-    @try{ id provider=[cfg valueForKey:@"actionProvider"];
-        if(provider)menu=((UIMenu*(^)(NSArray*))provider)(@[]); }@catch(NSException *e){}
-    return [self lcgMenu:menu matchesApp:app]?menu:nil;
-}
-- (UIMenu*)lcgNativeMenuForApp:(NSDictionary*)app{
+- (UIContextMenuConfiguration*)lcgConfigurationFromBannerVC:(UIViewController*)vc{
+    UIContextMenuConfiguration *cfg=nil;
     @try{
-        NSMutableSet *seen=[NSMutableSet set];
-        // 1) 原生视图树里的 UIContextMenuInteraction(banner 长按)与原生网格 collectionView
-        NSMutableArray *views=[NSMutableArray array];
-        for(UIScene *sc in UIApplication.sharedApplication.connectedScenes)if([sc isKindOfClass:UIWindowScene.class])for(UIWindow *w in ((UIWindowScene*)sc).windows)if(w.rootViewController)[views addObject:w];
-        while(views.count){
-            UIView *v=views.lastObject; [views removeLastObject];
-            if(v==self.view)continue; // 不查自己的覆盖层
-            for(id<UIInteraction> inter in v.interactions){
-                if(![inter isKindOfClass:UIContextMenuInteraction.class])continue;
-                id<UIContextMenuInteractionDelegate> d=((UIContextMenuInteraction*)inter).delegate;
-                if(!d||d==(id)self||[seen containsObject:d])continue;
-                [seen addObject:d];
-                if([d respondsToSelector:@selector(contextMenuInteraction:configurationForMenuAtLocation:)]){
-                    UIContextMenuConfiguration *cfg=[d contextMenuInteraction:(UIContextMenuInteraction*)inter
-                        configurationForMenuAtLocation:CGPointZero];
-                    UIMenu *m=[self lcgMenuFromConfiguration:cfg app:app];
-                    if(m){ LCG_LOG(@"native menu via interaction %@",NSStringFromClass([d class])); return m; }
-                }
+        if([vc respondsToSelector:@selector(contextMenuInteraction:configurationForMenuAtLocation:)])
+            cfg=[(id<UIContextMenuInteractionDelegate>)vc
+                contextMenuInteraction:(UIContextMenuInteraction*)nil
+                configurationForMenuAtLocation:CGPointZero];
+    }@catch(NSException *e){ LCG_LOG(@"banner cfg exception %@",e); }
+    return cfg;
+}
+- (UIMenu*)lcgMenuFromConfiguration:(UIContextMenuConfiguration*)cfg{
+    if(!cfg)return nil;
+    id provider=nil;
+    @try{ provider=[cfg valueForKey:@"actionProvider"]; }@catch(NSException *e){}
+    if(!provider){
+        unsigned int n=0; Ivar *ivars=class_copyIvarList(cfg.class,&n);
+        for(unsigned int i=0;i<n;i++){
+            NSString *name=[NSString stringWithUTF8String:ivar_getName(ivars[i])];
+            if([name.lowercaseString containsString:@"actionprovider"]){
+                @try{ provider=object_getIvar(cfg,ivars[i]); }@catch(NSException *e){}
+                break;
             }
-            if([v isKindOfClass:UICollectionView.class]&&v!=_cv){
-                UICollectionView *ncv=(UICollectionView*)v;
-                id<UICollectionViewDelegate> d=ncv.delegate;
-                if(d&&d!=(id)self&&![seen containsObject:d]
-                   &&[d respondsToSelector:@selector(collectionView:contextMenuConfigurationForItemAtIndexPath:point:)]){
-                    [seen addObject:d];
-                    NSInteger sections=1;
-                    @try{ if([ncv.dataSource respondsToSelector:@selector(numberOfSectionsInCollectionView:)])
-                        sections=[ncv.dataSource numberOfSectionsInCollectionView:ncv]; }@catch(NSException *e){}
-                    for(NSInteger sec=0;sec<sections;sec++){
-                        NSInteger items=0;
-                        @try{ items=[ncv.dataSource collectionView:ncv numberOfItemsInSection:sec]; }
-                        @catch(NSException *e){}
-                        for(NSInteger i=0;i<MIN(items,500);i++){
-                            NSIndexPath *ip=[NSIndexPath indexPathForItem:i inSection:sec];
-                            UIContextMenuConfiguration *cfg=nil;
-                            @try{ cfg=[d collectionView:ncv contextMenuConfigurationForItemAtIndexPath:ip point:CGPointZero]; }
-                            @catch(NSException *e){}
-                            UIMenu *m=[self lcgMenuFromConfiguration:cfg app:app];
-                            if(m){ LCG_LOG(@"native menu via grid delegate %@",NSStringFromClass([d class])); return m; }
-                        }
-                    }
-                }
-            }
-            for(UIView *sub in v.subviews)[views addObject:sub];
         }
-        // 2) 宿主 VC 树里直接响应 contextMenuInteraction 的原生 VC(banner VC)
-        NSMutableArray *stack=[NSMutableArray array];
-        for(UIScene *sc in UIApplication.sharedApplication.connectedScenes)
-            if([sc isKindOfClass:UIWindowScene.class])
-                for(UIWindow *w in ((UIWindowScene*)sc).windows)
-                    if(w.rootViewController)[stack addObject:w.rootViewController];
-        NSMutableSet *seenVC=[NSMutableSet set];
-        while(stack.count){
-            UIViewController *vc=stack.lastObject; [stack removeLastObject];
-            if(!vc||vc==self||[seenVC containsObject:vc])continue;
-            [seenVC addObject:vc];
-            if(![seen containsObject:vc]
-               &&[vc respondsToSelector:@selector(contextMenuInteraction:configurationForMenuAtLocation:)]){
-                [seen addObject:vc];
-                UIContextMenuConfiguration *cfg=nil;
-                @try{ cfg=[(id<UIContextMenuInteractionDelegate>)vc
-                    contextMenuInteraction:(UIContextMenuInteraction*)nil configurationForMenuAtLocation:CGPointZero]; }
-                @catch(NSException *e){}
-                UIMenu *m=[self lcgMenuFromConfiguration:cfg app:app];
-                if(m){ LCG_LOG(@"native menu via vc %@",NSStringFromClass(vc.class)); return m; }
-            }
-            for(UIViewController *ch in vc.childViewControllers)if(ch!=self)[stack addObject:ch];
-            if(vc.presentedViewController)[stack addObject:vc.presentedViewController];
-            if([vc isKindOfClass:UINavigationController.class])
-                for(UIViewController *v in ((UINavigationController*)vc).viewControllers)[stack addObject:v];
-            if([vc isKindOfClass:UITabBarController.class])
-                for(UIViewController *v in ((UITabBarController*)vc).viewControllers?:@[])[stack addObject:v];
+        free(ivars);
+    }
+    UIMenu *menu=nil;
+    @try{ if(provider)menu=((UIMenu*(^)(NSArray*))provider)(@[]); }@catch(NSException *e){}
+    return menu;
+}
+// 在注册表+原生视图树里找该 App 的 banner VC
+- (UIViewController*)lcgFindBannerVCForApp:(NSDictionary*)app{
+    for(id vc in [gLCGBannerVCs copy]?:@[]){
+        if([vc isKindOfClass:UIViewController.class]&&[self lcgBannerVC:vc matchesApp:app])
+            return vc;
+    }
+    // 视图树兜底(hook 装上之前已创建的 banner):找带 context menu
+    // interaction 且 delegate 是 banner VC 的视图,逐个标签匹配
+    NSMutableArray *views=[NSMutableArray array];
+    for(UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+        if([sc isKindOfClass:UIWindowScene.class])
+            for(UIWindow *w in ((UIWindowScene*)sc).windows)[views addObject:w];
+    NSMutableSet *seen=[NSMutableSet set];
+    while(views.count){
+        UIView *v=views.lastObject; [views removeLastObject];
+        if(v==self.view)continue;
+        for(UIView *sub in v.subviews)if(sub!=self.view)[views addObject:sub];
+        for(id<UIInteraction> inter in v.interactions){
+            if(![inter isKindOfClass:UIContextMenuInteraction.class])continue;
+            id d=((UIContextMenuInteraction*)inter).delegate;
+            if(!d||d==(id)self||[seen containsObject:d])continue;
+            [seen addObject:d];
+            if(![NSStringFromClass([d class]) containsString:@"LCAppBannerViewController"])continue;
+            LCGRegisterBannerVC(d);
+            if([d isKindOfClass:UIViewController.class]&&[self lcgBannerVC:d matchesApp:app])
+                return d;
         }
-    }@catch(NSException *e){ LCG_LOG(@"native menu exception %@",e); }
-    LCG_LOG(@"native menu not found for %@, no substitute menu",SafeString(app[@"folder"]));
+    }
+    return nil;
+}
+- (UIScrollView*)lcgNativeScrollView{
+    UIView *host=self.parentViewController.view?:self.view.superview;
+    if(!host)return nil;
+    UIScrollView *best=nil; CGFloat bestH=0;
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:host];
+    while(stack.count){
+        UIView *v=stack.lastObject; [stack removeLastObject];
+        if(v==self.view)continue;
+        for(UIView *sub in v.subviews)if(sub!=self.view)[stack addObject:sub];
+        if([v isKindOfClass:UIScrollView.class]&&v.bounds.size.height>bestH
+           &&v.bounds.size.height>host.bounds.size.height*0.4){
+            best=(UIScrollView*)v; bestH=v.bounds.size.height;
+        }
+    }
+    return best;
+}
+// 离屏 App 的 banner 没实例化:滚动原生列表逐屏物化,找到为止;
+// offset 在菜单结束时恢复(菜单动作期间 banner 不能被回收复用)
+- (UIViewController*)lcgMaterializeBannerVCForApp:(NSDictionary*)app{
+    UIScrollView *sv=[self lcgNativeScrollView];
+    if(!sv)return nil;
+    UIView *host=self.parentViewController.view;
+    CGPoint saved=sv.contentOffset;
+    CGFloat maxY=MAX(0,sv.contentSize.height-sv.bounds.size.height+sv.adjustedContentInset.bottom);
+    CGFloat step=MAX(200,sv.bounds.size.height*0.75);
+    for(CGFloat y=-sv.adjustedContentInset.top;;y+=step){
+        sv.contentOffset=CGPointMake(saved.x,MIN(y,maxY));
+        [host layoutIfNeeded];
+        [CATransaction flush];
+        UIViewController *vc=[self lcgFindBannerVCForApp:app];
+        if(vc){
+            _menuScrollView=sv; _menuSavedOffset=saved; _menuScrolledNative=YES;
+            LCG_LOG(@"banner materialized at offset %.0f",sv.contentOffset.y);
+            return vc;
+        }
+        if(y>=maxY)break;
+    }
+    sv.contentOffset=saved;
+    [host layoutIfNeeded];
     return nil;
 }
 - (UIContextMenuConfiguration*)collectionView:(UICollectionView*)cv
@@ -1453,15 +1525,42 @@ static void LCGLaunch(NSDictionary *app){
     if(ip.item>=(NSInteger)self.apps.count)return nil;
     NSDictionary *app=self.apps[ip.item];
     if([app[@"lcgSpecial"] integerValue])return nil;
-    UIMenu *native=[self lcgNativeMenuForApp:app];
-    if(!native)return nil; // 原生菜单取不到就不弹,绝不自造
-    return [UIContextMenuConfiguration configurationWithIdentifier:ip previewProvider:nil
-        actionProvider:^UIMenu*(NSArray<UIMenuElement*> *suggested){ return native; }];
+    LCGInstallBannerHook();
+    UIViewController *banner=[self lcgFindBannerVCForApp:app]
+        ?:[self lcgMaterializeBannerVCForApp:app];
+    if(!banner){
+        LCG_LOG(@"native banner not found for %@ (registry %lu), no substitute menu",
+            SafeString(app[@"folder"]),(unsigned long)(gLCGBannerVCs.count));
+        return nil;
+    }
+    _menuBannerVC=banner; // 菜单期间保留,防回收后动作串到别的 App
+    UIContextMenuConfiguration *nativeCfg=[self lcgConfigurationFromBannerVC:banner];
+    if(!nativeCfg){ LCG_LOG(@"native cfg nil for %@",SafeString(app[@"folder"])); return nil; }
+    UIMenu *nativeMenu=[self lcgMenuFromConfiguration:nativeCfg];
+    if(nativeMenu){
+        return [UIContextMenuConfiguration configurationWithIdentifier:ip previewProvider:nil
+            actionProvider:^UIMenu*(NSArray<UIMenuElement*> *suggested){ return nativeMenu; }];
+    }
+    // 抽不出 menu 就直接用原生 configuration 本体,菜单照样原生弹出
+    LCG_LOG(@"using native cfg directly for %@",SafeString(app[@"folder"]));
+    return nativeCfg;
+}
+- (void)collectionView:(UICollectionView*)cv
+    contextMenuInteraction:(UIContextMenuInteraction*)interaction
+    willEndForConfiguration:(UIContextMenuConfiguration*)cfg animator:(id<UIContextMenuInteractionAnimating>)animator{
+    if(_menuScrolledNative&&_menuScrollView){
+        UIScrollView *sv=_menuScrollView; CGPoint saved=_menuSavedOffset;
+        _menuScrolledNative=NO; _menuScrollView=nil;
+        // 等菜单收起动画结束再恢复,免 banner 在动作执行前被复用
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.6*NSEC_PER_SEC)),
+            dispatch_get_main_queue(),^{ sv.contentOffset=saved; });
+    }
+    _menuBannerVC=nil;
 }
 - (UITargetedPreview*)collectionView:(UICollectionView*)cv
     previewForHighlightingContextMenuWithConfiguration:(UIContextMenuConfiguration*)cfg{
-    NSIndexPath *ip=(NSIndexPath*)cfg.identifier;
-    UICollectionViewCell *cell=[cv cellForItemAtIndexPath:ip];
+    NSIndexPath *ip=[(id)cfg.identifier isKindOfClass:NSIndexPath.class]?(NSIndexPath*)cfg.identifier:nil;
+    UICollectionViewCell *cell=ip?[cv cellForItemAtIndexPath:ip]:nil;
     if(!cell)return nil;
     UIPreviewParameters *p=[UIPreviewParameters new];
     p.backgroundColor=UIColor.clearColor;
@@ -1854,6 +1953,7 @@ static void LCGStart(void){
     static dispatch_once_t once;
     dispatch_once(&once,^{
         LCGInstallLifecycleHook();
+        LCGInstallBannerHook();
         LCGColumns(); // 预热设置缓存
         LCGCacheRead(); // 预热App列表缓存
         LCGTick(); // 立即挂,不等首个 timer
@@ -1925,6 +2025,7 @@ __attribute__((constructor)) static void LCGInit(void){
         if([NSUserDefaults respondsToSelector:ss]&&((BOOL(*)(id,SEL))[NSUserDefaults methodForSelector:ss])(NSUserDefaults.class,ss))return;
         if([NSBundle.mainBundle.bundlePath containsString:@".appex"])return;
         LCGInstallLifecycleHook();
+        LCGInstallBannerHook();
         dispatch_async(dispatch_get_main_queue(),^{ LCGStart(); });
     }@catch(NSException *e){}
 }
