@@ -413,10 +413,11 @@ static void LCGLaunch(NSDictionary *app){
     if(W<10||H<10)return;
     BOOL colsChanged=self.laidOutCols!=self.cols; self.laidOutCols=self.cols;
     CGFloat tx=0,tw=W;
-    if(self.cols<=2){ // 横向卡片：图标左、名称+版本右
-        CGFloat s=MIN(48,H-20);
-        self.iconView.frame=CGRectMake(14,(H-s)/2,s,s);
-        tx=14+s+12; tw=W-tx-10;
+    if(self.cols<=2){ // 横向卡片：图标左、名称+版本右(2列图标收至44给全名+角标让位,同原生贴排)
+        CGFloat s=MIN(self.cols==1?52:44,H-20);
+        CGFloat ix=self.cols==1?14:12;
+        self.iconView.frame=CGRectMake(ix,(H-s)/2,s,s);
+        tx=ix+s+(self.cols==1?12:10); tw=W-tx-(self.cols==1?10:8);
         if(colsChanged){ // 字体/对齐只在列数变化时设,滚动复用不再反复触发布局
             self.nameLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
             self.nameLabel.textAlignment=NSTextAlignmentLeft; self.nameLabel.numberOfLines=1;
@@ -451,12 +452,24 @@ static void LCGLaunch(NSDictionary *app){
     NSUInteger bc=self.badgeStack.arrangedSubviews.count;
     self.badgeStack.spacing=(self.cols>2&&bc>2)?-round(bs*0.31):(self.cols<=2?8:1);
     CGFloat bw=bc?bs*bc+self.badgeStack.spacing*(bc-1):0;
-    if(self.cols<=2){
-        CGFloat nw=MIN([self.nameLabel sizeThatFits:CGSizeMake(tw,24)].width,MAX(0,tw-bw-(bc?8:0)));
+    if(self.cols<=2){ // 同原生横幅:角标紧贴名称右侧,名称按文字实宽排,不推到卡片最右、不截断
+        CGFloat gap=bc?8:0; // 原生HStack间距
+        CGFloat avail=MAX(0,tw-bw-gap);
+        NSString *txt=self.nameLabel.text?:@"";
+        CGFloat fs=16;
+        CGFloat textW=ceil([txt sizeWithAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:fs weight:UIFontWeightSemibold]}].width);
+        if(textW>avail&&avail>0){ // 2列卡片窄:长名先缩字号保全名+角标贴排,极长才截断
+            fs=MAX(12.5,floor(16*avail/textW*2)/2);
+            textW=ceil([txt sizeWithAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:fs weight:UIFontWeightSemibold]}].width);
+        }
+        self.nameLabel.font=[UIFont systemFontOfSize:fs weight:UIFontWeightSemibold];
+        CGFloat nw=MIN(textW,avail);
         self.nameLabel.frame=CGRectMake(tx,H/2-24,nw,24);
-        self.badgeStack.frame=CGRectMake(tx+nw+(bc?8:0),H/2-24+4,bw,bs);
+        self.badgeStack.frame=CGRectMake(tx+nw+gap,H/2-24+4,bw,bs);
     }else self.badgeStack.frame=CGRectMake(CGRectGetMaxX(self.iconView.frame)+4-bw,CGRectGetMaxY(self.iconView.frame)+3-bs,bw,bs);
-    for(UIView *b in self.badgeStack.arrangedSubviews){b.layer.cornerRadius=bs/2;b.layer.borderColor=(self.cols<=2?UIColor.clearColor:UIColor.systemBackgroundColor).CGColor;}
+    for(UIView *b in self.badgeStack.arrangedSubviews){b.layer.cornerRadius=bs/2;b.layer.borderColor=(self.cols<=2?UIColor.clearColor:UIColor.systemBackgroundColor).CGColor;
+        for(UIView *sv in b.subviews)if([sv isKindOfClass:UIImageView.class]){ // 符号居中不变形
+            sv.frame=b.bounds; }}
     // 更新徽标同更新检测插件原生样式:红点=红圆白边感叹号压图标右上角,版本号=红胶囊 vX
     CGFloat iw=self.iconView.frame.size.width;
     CGFloat d=MIN(28,MAX(22,iw*0.34));
@@ -578,14 +591,19 @@ static void LCGLaunch(NSDictionary *app){
         {[app[@"bit32"] boolValue],nil,@"32",@"32BitBadgeColor",UIColor.systemBlueColor},
         {[app[@"locked"] boolValue]&&![app[@"hidden"] boolValue],@"lock.fill",nil,@"BadgeColor",UIColor.systemOrangeColor}};
     for(int i=0;i<4;i++)if(badges[i].on){
-        UILabel *b=[UILabel new]; b.backgroundColor=[UIColor colorNamed:badges[i].color]?:badges[i].fallback;
-        b.textColor=UIColor.whiteColor; b.textAlignment=NSTextAlignmentCenter; b.clipsToBounds=YES;
-        b.layer.borderWidth=cols>2?1:0;
-        if(badges[i].sym){
-            NSTextAttachment *at=[NSTextAttachment new];
-            at.image=[[UIImage systemImageNamed:badges[i].sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:cols<=2?8:10 weight:UIImageSymbolWeightBold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
-            b.attributedText=[NSAttributedString attributedStringWithAttachment:at];
-        }else{b.text=badges[i].txt;b.font=[UIFont systemFontOfSize:cols<=2?8:9 weight:UIFontWeightBold];}
+        UIView *b;
+        if(badges[i].sym){ // 符号用居中 UIImageView,不用文字附件(基线偏移会压扁/裁切图标)
+            b=[UIView new];
+            UIImageView *iv=[UIImageView new]; iv.contentMode=UIViewContentModeScaleAspectFit;
+            iv.image=[[UIImage systemImageNamed:badges[i].sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:cols<=2?8:10 weight:UIImageSymbolWeightBold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+            [b addSubview:iv];
+        }else{
+            UILabel *l=[UILabel new]; l.text=badges[i].txt;
+            l.font=[UIFont systemFontOfSize:cols<=2?8:9 weight:UIFontWeightBold];
+            l.textColor=UIColor.whiteColor; l.textAlignment=NSTextAlignmentCenter; b=l;
+        }
+        b.backgroundColor=[UIColor colorNamed:badges[i].color]?:badges[i].fallback;
+        b.clipsToBounds=YES; b.layer.borderWidth=cols>2?1:0;
         [self.badgeStack addArrangedSubview:b];
     }
     BOOL hasUpd=updVer!=nil;
@@ -662,7 +680,7 @@ static void LCGInstallBannerHook(void){
 @property CGFloat searchReveal; @property BOOL adjustingOffset; @property BOOL scanning; @property CGSize lastLayoutSize; @property BOOL wasAtTop;
 @property CGFloat kbBottomInset; @property BOOL searchMode; @property UIButton *closeBtn; @property UIView *searchCover; @property BOOL hidNavBar; @property NSArray *savedLeftItems,*savedRightItems; @property UIImageView *wallView; @property UIVisualEffectView *wallBlur; @property CGFloat preKbOffsetY; @property BOOL kbActive; @property BOOL userScrolledDuringKb; @property CGFloat lastScrolled;
 @property UILongPressGestureRecognizer *titleLP,*dragLP; @property UIButton *searchTapBtn;
-@property id menuBannerVC; @property UIScrollView *menuScrollView; @property CGPoint menuSavedOffset; @property BOOL menuScrolledNative;
+@property id menuBannerVC; @property UIScrollView *menuScrollView; @property CGPoint menuSavedOffset; @property CGFloat menuSavedAlpha; @property BOOL menuScrolledNative;
 @property CGFloat laidW,laidH,laidReveal,laidKb,laidSafeTop; @property BOOL hiddenUnlocked; @property NSString *dirSig; @property BOOL laidSearch,laidOnce,exitingSearch; @property CGFloat preSearchOffsetY;
 - (void)reloadApps:(BOOL)force;
 - (void)checkAppsChanged;
@@ -1559,6 +1577,7 @@ static void LCGInstallBannerHook(void){
     if(!sv)return nil;
     UIView *host=self.parentViewController.view;
     CGPoint saved=sv.contentOffset;
+    CGFloat savedAlpha=sv.alpha; sv.alpha=0; // 物化滚动期间隐藏原生列表,防长按闪其他App透出
     CGFloat maxY=MAX(0,sv.contentSize.height-sv.bounds.size.height+sv.adjustedContentInset.bottom);
     CGFloat step=MAX(200,sv.bounds.size.height*0.75);
     for(CGFloat y=-sv.adjustedContentInset.top;;y+=step){
@@ -1567,13 +1586,13 @@ static void LCGInstallBannerHook(void){
         [CATransaction flush];
         UIViewController *vc=[self lcgFindBannerVCForApp:app];
         if(vc){
-            _menuScrollView=sv; _menuSavedOffset=saved; _menuScrolledNative=YES;
+            _menuScrollView=sv; _menuSavedOffset=saved; _menuSavedAlpha=savedAlpha; _menuScrolledNative=YES;
             LCG_LOG(@"banner materialized at offset %.0f",sv.contentOffset.y);
             return vc;
         }
         if(y>=maxY)break;
     }
-    sv.contentOffset=saved;
+    sv.contentOffset=saved; sv.alpha=savedAlpha;
     [host layoutIfNeeded];
     return nil;
 }
@@ -1606,11 +1625,11 @@ static void LCGInstallBannerHook(void){
     contextMenuInteraction:(UIContextMenuInteraction*)interaction
     willEndForConfiguration:(UIContextMenuConfiguration*)cfg animator:(id<UIContextMenuInteractionAnimating>)animator{
     if(_menuScrolledNative&&_menuScrollView){
-        UIScrollView *sv=_menuScrollView; CGPoint saved=_menuSavedOffset;
+        UIScrollView *sv=_menuScrollView; CGPoint saved=_menuSavedOffset; CGFloat savedAlpha=_menuSavedAlpha;
         _menuScrolledNative=NO; _menuScrollView=nil;
         // 等菜单收起动画结束再恢复,免 banner 在动作执行前被复用
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.6*NSEC_PER_SEC)),
-            dispatch_get_main_queue(),^{ sv.contentOffset=saved; });
+            dispatch_get_main_queue(),^{ sv.contentOffset=saved; sv.alpha=savedAlpha; });
     }
     _menuBannerVC=nil;
 }
