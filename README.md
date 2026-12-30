@@ -26,8 +26,8 @@ A LiveContainer plugin that turns the app list into a 1–6 column grid, loads i
   **Update badge**: with the update-checker plugin installed, apps with an available update show the same badge at the icon's top-right: a red circle with a white exclamation mark, or a red version pill following its setting; tapping the badge opens the update checker's native menu, kept in sync live.
 - **隐藏 App 按原生显示**：严格隐藏开时解锁后才出现「隐藏的 App」区；关时未解锁显示骨架占位、点按解锁，计数三击解锁，解锁状态与原生共用。
   **Hidden apps follow stock behavior**: with strict hiding on, the Hidden Apps section appears only after unlocking; with it off, locked hidden apps show as skeletons and tapping unlocks, triple-tapping the counter also unlocks, and the unlocked state is shared with stock LiveContainer.
-- 点卡片走 LiveContainer 原生启动方式打开 App；底部显示 App 总数（未解锁不计隐藏 App，同原生）。
-  Tapping a card launches the app through LiveContainer's native launch path; the footer shows the app count (hidden apps excluded until unlocked, like stock).
+- 点卡片走 LiveContainer 原生启动方式打开 App；列表末尾（最后一个 App 下面）显示 App 总数，随列表滚动（未解锁不计隐藏 App，同原生）。
+  Tapping a card launches the app through LiveContainer's native launch path; the count sits at the end of the list, below the last app, and scrolls with it (hidden apps excluded until unlocked, like stock).
 - 只在 LiveContainer 本体进程工作，guest App / SideStore / 扩展里不装载。
   Runs only in the LiveContainer host process — never inside guest apps, SideStore, or extensions.
 
