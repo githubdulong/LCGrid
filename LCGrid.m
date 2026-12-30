@@ -857,7 +857,7 @@ static void LCGInstallBannerHook(void){
 
 @property CGFloat searchReveal; @property BOOL adjustingOffset; @property BOOL scanning; @property CGSize lastLayoutSize; @property BOOL wasAtTop;
 @property CGFloat kbBottomInset; @property BOOL searchMode; @property UIButton *closeBtn; @property UIView *searchCover; @property BOOL hidNavBar; @property NSArray *savedLeftItems,*savedRightItems; @property UIImageView *wallView; @property UIVisualEffectView *wallBlur; @property CGFloat preKbOffsetY; @property BOOL kbActive; @property BOOL userScrolledDuringKb; @property CGFloat lastScrolled;
-@property UILongPressGestureRecognizer *titleLP,*dragLP; @property UIButton *searchTapBtn;
+@property UILongPressGestureRecognizer *titleLP,*dragLP; @property UIButton *searchTapBtn; @property UITapGestureRecognizer *cellTapGR; @property NSString *lastLaunchKey; @property NSTimeInterval lastLaunchTime,tapTouchTime;
 @property id menuBannerVC; @property UIScrollView *menuScrollView; @property CGPoint menuSavedOffset; @property CGFloat menuSavedAlpha; @property BOOL menuScrolledNative;
 @property CGFloat laidW,laidH,laidReveal,laidKb,laidSafeTop; @property BOOL hiddenUnlocked; @property NSString *dirSig; @property BOOL laidSearch,laidOnce,exitingSearch; @property CGFloat preSearchOffsetY;
 - (void)reloadApps:(BOOL)force;
@@ -884,6 +884,10 @@ static void LCGInstallBannerHook(void){
     _cv.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
     _cv.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     _cv.keyboardDismissMode=UIScrollViewKeyboardDismissModeOnDrag;
+    _cv.delaysContentTouches=NO; _cv.canCancelContentTouches=YES;
+    _cellTapGR=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cellTapped:)];
+    _cellTapGR.cancelsTouchesInView=NO; _cellTapGR.delegate=self;
+    [_cv addGestureRecognizer:_cellTapGR];
     [_cv registerClass:LCGCell.class forCellWithReuseIdentifier:@"g"];
 
     [_cv registerClass:LCGFooterView.class forSupplementaryViewOfKind:UICollectionElementKindSectionFooter withReuseIdentifier:@"foot"];
@@ -1050,11 +1054,25 @@ static void LCGInstallBannerHook(void){
 
         return [_cv indexPathForItemAtPoint:[touch locationInView:_cv]]!=nil;
     }
+    if(g==_cellTapGR){
+        _tapTouchTime=NSDate.date.timeIntervalSince1970;
+        CGPoint cp=[touch locationInView:_cv];
+        NSIndexPath *ip=[_cv indexPathForItemAtPoint:cp];
+        if(!ip)return NO;
+        LCGCell *cell=(LCGCell*)[_cv cellForItemAtIndexPath:ip];
+        if(cell){
+            CGPoint lp=[touch locationInView:cell];
+            if(!cell.dot.hidden&&CGRectContainsPoint(CGRectInset(cell.dot.frame,-6,-6),lp))return NO;
+            if(!cell.updLabel.hidden&&CGRectContainsPoint(CGRectInset(cell.updLabel.frame,-4,-4),lp))return NO;
+        }
+        return YES;
+    }
     return YES;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)g
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer*)other{
 
+    if(g==_cellTapGR||other==_cellTapGR)return YES;
     return other==_cv.panGestureRecognizer||other==_dragLP||other==_titleLP;
 }
 
@@ -1375,7 +1393,7 @@ static void LCGInstallBannerHook(void){
     }
 }
 - (void)searchChanged:(UITextField*)tf{ if([self.query isEqualToString:tf.text?:@""])return; self.query=tf.text?:@""; [self applyQuery]; }
-- (void)updatesChanged{ gLCGUpdates=nil; gLCGUpdatesStamp=0; if(self.loaded)[self.cv reloadData]; }
+- (void)updatesChanged{ gLCGUpdates=nil; gLCGUpdatesStamp=0; if(self.loaded&&!self.cv.isTracking&&!self.cv.isDragging)[self.cv reloadData]; }
 - (void)refreshAppsNote:(NSNotification*)n{ if([n.userInfo[@"force"] boolValue]||!self.loaded)[self reloadApps:YES]; else [self checkAppsChanged]; }
 - (void)applyColumns{
     self.columns=LCGColumns();
@@ -1599,14 +1617,27 @@ static void LCGInstallBannerHook(void){
     [cell configure:app columns:self.columns updateVersion:updVer];
     return cell;
 }
-- (void)collectionView:(UICollectionView*)cv didSelectItemAtIndexPath:(NSIndexPath*)ip{
+- (void)lcgActivateItemAtIndexPath:(NSIndexPath*)ip{
     if(_searchField.isFirstResponder)[_searchField resignFirstResponder];
-    if(ip.item>=(NSInteger)self.apps.count)return;
+    if(!ip||ip.item>=(NSInteger)self.apps.count)return;
     NSDictionary *app=self.apps[ip.item];
     NSInteger sp=[app[@"lcgSpecial"] integerValue];
+    NSString *key=sp?[NSString stringWithFormat:@"sp%ld",(long)sp]:(SafeString(app[@"folder"])?:SafeString(app[@"bundleId"]));
+    NSTimeInterval now=NSDate.date.timeIntervalSince1970;
+    if(key.length&&[key isEqualToString:_lastLaunchKey]&&now-_lastLaunchTime<1.0)return;
+    _lastLaunchKey=key; _lastLaunchTime=now;
     if(sp==2){ [self unlockHiddenApps]; return; }
     if(sp)return;
     LCGLaunch(app);
+}
+- (void)cellTapped:(UITapGestureRecognizer*)g{
+    if(g.state!=UIGestureRecognizerStateEnded)return;
+    if(NSDate.date.timeIntervalSince1970-_tapTouchTime>0.45)return;
+    NSIndexPath *ip=[_cv indexPathForItemAtPoint:[g locationInView:_cv]];
+    [self lcgActivateItemAtIndexPath:ip];
+}
+- (void)collectionView:(UICollectionView*)cv didSelectItemAtIndexPath:(NSIndexPath*)ip{
+    [self lcgActivateItemAtIndexPath:ip];
 }
 
 - (NSArray<NSString*>*)lcgTextsInView:(UIView*)root{
