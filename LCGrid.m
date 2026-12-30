@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <ImageIO/ImageIO.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <fcntl.h>
 #import <unistd.h>
 static NSString *SafeString(id v){return [v isKindOfClass:NSString.class]?v:([v isKindOfClass:NSNumber.class]?[v stringValue]:nil);}
@@ -148,7 +149,7 @@ static void LCGCacheWrite(NSInteger cols,NSArray *apps){
         NSMutableArray *slim=[NSMutableArray array];
         for(NSDictionary *a in apps){
             NSMutableDictionary *s=[NSMutableDictionary dictionary];
-            for(NSString *k in @[@"name",@"version",@"bundleId",@"cfBundleId",@"path",@"folder",@"container"])
+            for(NSString *k in @[@"name",@"version",@"bundleId",@"cfBundleId",@"path",@"folder",@"container",@"hidden"])
                 if(a[k])s[k]=a[k];
             [slim addObject:s];
         }
@@ -379,8 +380,8 @@ static void LCGLaunch(NSDictionary *app){
 
 // ---------- 卡片 ----------
 @interface LCGCell : UICollectionViewCell
-@property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel; @property UIView *dot;
-@property NSString *appPath; @property NSInteger cols; @property NSInteger laidOutCols; @property UIColor *previewColor;
+@property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel,*dot;
+@property NSString *appPath,*bundleId; @property NSInteger special; @property NSInteger cols; @property NSInteger laidOutCols; @property UIColor *previewColor;
 - (void)configure:(NSDictionary*)app columns:(NSInteger)cols updateVersion:(NSString*)updVer;
 @end
 @implementation LCGCell
@@ -415,10 +416,25 @@ static void LCGLaunch(NSDictionary *app){
         self.nameLabel.frame=CGRectMake(0,4+s,W,18);
     }
     if(self.cols<=2)self.verLabel.hidden=NO;
-    self.dot.frame=CGRectMake(W-16,8,10,10);
-    [self.updLabel sizeToFit];
-    CGFloat uw=self.updLabel.bounds.size.width+12;
-    self.updLabel.frame=CGRectMake(W-uw-6,6,uw,16);
+    if(self.special==1||self.special==3){ // 隐藏区标题/提示:整行文字,同原生 title2 bold / 灰字提示
+        self.iconView.hidden=YES; self.verLabel.hidden=YES; self.dot.hidden=YES; self.updLabel.hidden=YES;
+        self.nameLabel.hidden=NO;
+        self.nameLabel.frame=CGRectMake(2,0,W-4,H);
+        return;
+    }
+    self.iconView.hidden=NO; self.nameLabel.hidden=NO;
+    // 更新徽标同更新检测插件原生样式:红点=红圆白边感叹号压图标右上角,版本号=红胶囊 vX
+    CGFloat iw=self.iconView.frame.size.width;
+    CGFloat d=MIN(28,MAX(22,iw*0.34));
+    self.dot.font=[UIFont boldSystemFontOfSize:d*0.62];
+    self.dot.layer.cornerRadius=d/2;
+    CGRect bf=CGRectMake(CGRectGetMaxX(self.iconView.frame)-d/2,CGRectGetMinY(self.iconView.frame)-d/2,d,d);
+    bf.origin.x=MIN(MAX(bf.origin.x,2),W-d-2); bf.origin.y=MIN(MAX(bf.origin.y,2),H-d-2);
+    self.dot.frame=bf;
+    CGFloat uw=60,uh=26;
+    CGRect pf=CGRectMake(CGRectGetMaxX(self.iconView.frame)-uw+8,CGRectGetMinY(self.iconView.frame)-8,uw,uh);
+    pf.origin.x=MIN(MAX(pf.origin.x,2),W-uw-2); pf.origin.y=MIN(MAX(pf.origin.y,2),H-uh-2);
+    self.updLabel.frame=pf;
 }
 - (instancetype)initWithFrame:(CGRect)f{
     if((self=[super initWithFrame:f])){
@@ -435,14 +451,19 @@ static void LCGLaunch(NSDictionary *app){
         _iconView.clipsToBounds=YES;
         _nameLabel=[UILabel new]; _nameLabel.lineBreakMode=NSLineBreakByTruncatingTail; _nameLabel.opaque=NO;
         _verLabel=[UILabel new]; _verLabel.lineBreakMode=NSLineBreakByTruncatingTail; _verLabel.opaque=NO;
-        _dot=[UIView new]; _dot.backgroundColor=UIColor.systemRedColor;
-        _dot.layer.cornerRadius=5; _dot.hidden=YES;
-        _updLabel=[UILabel new]; _updLabel.hidden=YES;
-        _updLabel.font=[UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+        _dot=[UILabel new]; _dot.text=@"!"; _dot.textColor=UIColor.whiteColor;
+        _dot.textAlignment=NSTextAlignmentCenter; _dot.backgroundColor=UIColor.systemRedColor;
+        _dot.layer.borderWidth=2.5; _dot.layer.borderColor=UIColor.whiteColor.CGColor;
+        _dot.clipsToBounds=YES; _dot.hidden=YES; _dot.userInteractionEnabled=YES;
+        [_dot addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(badgeTapped)]];
+        _updLabel=[UILabel new]; _updLabel.hidden=YES; _updLabel.userInteractionEnabled=YES;
+        _updLabel.font=[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
         _updLabel.textColor=UIColor.whiteColor; _updLabel.textAlignment=NSTextAlignmentCenter;
         _updLabel.backgroundColor=UIColor.systemRedColor;
-        _updLabel.layer.cornerRadius=8; _updLabel.layer.cornerCurve=kCACornerCurveContinuous;
+        _updLabel.layer.cornerRadius=13; _updLabel.layer.cornerCurve=kCACornerCurveContinuous;
+        _updLabel.layer.borderWidth=2; _updLabel.layer.borderColor=UIColor.whiteColor.CGColor;
         _updLabel.clipsToBounds=YES;
+        [_updLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(badgeTapped)]];
         for(UIView *v in @[_iconView,_nameLabel,_verLabel,_dot,_updLabel])[self.contentView addSubview:v];
     }
     return self;
@@ -451,8 +472,40 @@ static void LCGLaunch(NSDictionary *app){
     [super setHighlighted:h];
     self.contentView.alpha=h?0.82:1.0; // 原生按压变暗反馈
 }
+- (void)badgeTapped{ // 点徽标走更新检测插件原生菜单(更新/详情/忽略),不自造
+    Class h=NSClassFromString(@"LCUCBadgeHandler");
+    SEL shared=NSSelectorFromString(@"shared"), show=NSSelectorFromString(@"showMenuForBid:");
+    if(h&&[h respondsToSelector:shared]){
+        id inst=((id(*)(id,SEL))objc_msgSend)(h,shared);
+        if(inst&&[inst respondsToSelector:show]&&self.bundleId.length)
+            ((void(*)(id,SEL,id))objc_msgSend)(inst,show,self.bundleId);
+    }
+}
 - (void)configure:(NSDictionary*)app columns:(NSInteger)cols updateVersion:(NSString*)updVer{
-    self.cols=cols;
+    self.cols=cols; self.laidOutCols=0;
+    self.special=[app[@"lcgSpecial"] integerValue];
+    self.bundleId=SafeString(app[@"bundleId"]);
+    if(self.special==1||self.special==3){
+        self.appPath=nil; self.iconView.image=nil;
+        self.contentView.backgroundColor=UIColor.clearColor; self.backgroundColor=UIColor.clearColor;
+        self.nameLabel.text=SafeString(app[@"name"])?:@"";
+        self.nameLabel.font=self.special==1?[UIFont systemFontOfSize:22 weight:UIFontWeightBold]
+                                           :[UIFont systemFontOfSize:15];
+        self.nameLabel.textColor=self.special==1?UIColor.labelColor:UIColor.secondaryLabelColor;
+        self.nameLabel.textAlignment=self.special==1?NSTextAlignmentLeft:NSTextAlignmentCenter;
+        [self setNeedsLayout]; return;
+    }
+    if(self.special==2){ // 隐藏区未解锁骨架占位,同原生 skeleton:不露名称/图标/徽标
+        self.appPath=nil; self.bundleId=nil; self.iconView.image=nil;
+        self.iconView.backgroundColor=UIColor.tertiarySystemFillColor;
+        self.contentView.backgroundColor=cols<=2?UIColor.tertiarySystemFillColor:UIColor.clearColor;
+        self.nameLabel.text=@""; self.verLabel.text=@"";
+        self.nameLabel.backgroundColor=UIColor.tertiarySystemFillColor;
+        self.nameLabel.layer.cornerRadius=6; self.nameLabel.clipsToBounds=YES;
+        self.dot.hidden=YES; self.updLabel.hidden=YES;
+        [self setNeedsLayout]; return;
+    }
+    self.nameLabel.backgroundColor=UIColor.clearColor;
     self.appPath=SafeString(app[@"path"]);
     UIImage *icon=LCGIconMemory(self.appPath); // 只查内存:滚动中不在主线程读盘解码(首屏已预热)
     self.iconView.image=icon;
@@ -485,7 +538,9 @@ static void LCGLaunch(NSDictionary *app){
     BOOL pill=hasUpd&&LCGUpdateBadgeStyle()==1&&updVer.length;
     self.dot.hidden=!hasUpd||pill;
     self.updLabel.hidden=!pill;
-    self.updLabel.text=pill?updVer:nil;
+    if(pill){ NSString *lv=[updVer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        while([lv hasPrefix:@"v"]||[lv hasPrefix:@"V"])lv=[lv substringFromIndex:1];
+        self.updLabel.text=[@"v" stringByAppendingString:lv]; }else self.updLabel.text=nil;
     BOOL dark=(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark);
     self.nameLabel.textColor=dark?UIColor.whiteColor:[UIColor colorWithWhite:0.12 alpha:1];
     self.verLabel.textColor=dark?[UIColor colorWithWhite:0.75 alpha:1]:[UIColor colorWithWhite:0.42 alpha:1];
@@ -513,7 +568,7 @@ static void LCGLaunch(NSDictionary *app){
 @property CGFloat searchReveal; @property BOOL adjustingOffset; @property BOOL scanning; @property CGSize lastLayoutSize; @property BOOL wasAtTop;
 @property CGFloat kbBottomInset; @property BOOL searchMode; @property UIButton *closeBtn; @property UIView *searchCover; @property BOOL hidNavBar; @property NSArray *savedLeftItems,*savedRightItems; @property UIImageView *wallView; @property UIVisualEffectView *wallBlur; @property CGFloat preKbOffsetY; @property BOOL kbActive; @property BOOL userScrolledDuringKb; @property CGFloat lastScrolled;
 @property UILongPressGestureRecognizer *titleLP,*dragLP; @property UIButton *searchTapBtn;
-@property CGFloat laidW,laidH,laidReveal,laidKb,laidSafeTop; @property NSString *dirSig; @property BOOL laidSearch,laidOnce,exitingSearch; @property CGFloat preSearchOffsetY;
+@property CGFloat laidW,laidH,laidReveal,laidKb,laidSafeTop; @property BOOL hiddenUnlocked; @property NSString *dirSig; @property BOOL laidSearch,laidOnce,exitingSearch; @property CGFloat preSearchOffsetY;
 - (void)reloadApps:(BOOL)force;
 - (void)checkAppsChanged;
 - (void)applyColumns;
@@ -543,6 +598,9 @@ static void LCGLaunch(NSDictionary *app){
     _footer.textAlignment=NSTextAlignmentCenter;
     _footer.font=[UIFont systemFontOfSize:13];
     _footer.textColor=UIColor.secondaryLabelColor;
+    _footer.userInteractionEnabled=YES; // 原生:计数三击解锁隐藏 App
+    UITapGestureRecognizer *footTap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(unlockHiddenApps)];
+    footTap.numberOfTapsRequired=3; [_footer addGestureRecognizer:footTap];
     _titleLabel=[UILabel new]; _titleLabel.text=@"App";
     _titleLabel.font=[UIFont systemFontOfSize:34 weight:UIFontWeightBold];
     _titleLabel.textColor=UIColor.labelColor;
@@ -797,17 +855,30 @@ static void LCGLaunch(NSDictionary *app){
         default: [_cv cancelInteractiveMovement]; break;
     }
 }
-- (BOOL)collectionView:(UICollectionView*)cv canMoveItemAtIndexPath:(NSIndexPath*)ip{ return !_query.length; }
-- (void)collectionView:(UICollectionView*)cv moveItemAtIndexPath:(NSIndexPath*)from toIndexPath:(NSIndexPath*)to{
+- (BOOL)collectionView:(UICollectionView*)cv canMoveItemAtIndexPath:(NSIndexPath*)ip{ return !_query.length&&ip.item<(NSInteger)self.apps.count&&![self.apps[ip.item][@"lcgSpecial"] integerValue]; }
+- (void)lcgReorderFromDisplay:(NSInteger)from toDisplay:(NSInteger)to{
+    if(from>=(NSInteger)self.apps.count||to>=(NSInteger)self.apps.count)return;
+    NSDictionary *srcApp=self.apps[from],*dstApp=self.apps[to];
+    if([srcApp[@"lcgSpecial"] integerValue]||[dstApp[@"lcgSpecial"] integerValue])return;
+    NSString *srcId=SafeString(srcApp[@"bundleId"]),*dstId=SafeString(dstApp[@"bundleId"]);
+    if(!srcId.length||!dstId.length||[srcId isEqualToString:dstId])return;
     NSMutableArray *m=[self.allApps mutableCopy];
-    // apps 与 allApps 同序(无搜索时),直接移动并持久化顺序
-    if(from.item>=(NSInteger)m.count||to.item>=(NSInteger)m.count)return;
-    id obj=m[from.item]; [m removeObjectAtIndex:from.item]; [m insertObject:obj atIndex:to.item];
-    self.allApps=m; self.apps=m;
+    NSInteger si=-1,di=-1;
+    for(NSInteger i=0;i<(NSInteger)m.count;i++){
+        if([SafeString(m[i][@"bundleId"]) isEqualToString:srcId])si=i;
+        if([SafeString(m[i][@"bundleId"]) isEqualToString:dstId])di=i;
+    }
+    if(si<0||di<0)return;
+    id obj=m[si]; [m removeObjectAtIndex:si]; [m insertObject:obj atIndex:di];
+    self.allApps=m;
     NSMutableArray *order=[NSMutableArray array];
     for(NSDictionary *a in m)if(SafeString(a[@"bundleId"]))[order addObject:a[@"bundleId"]];
     [UD() setObject:order forKey:@"LCGrid.order"];
     LCGCacheWrite(LCGColumns(),m);
+    [self applyQuery];
+}
+- (void)collectionView:(UICollectionView*)cv moveItemAtIndexPath:(NSIndexPath*)from toIndexPath:(NSIndexPath*)to{
+    [self lcgReorderFromDisplay:from.item toDisplay:to.item];
 }
 - (void)showColumnPicker{
     UIAlertController *ac=[UIAlertController alertControllerWithTitle:@"App 排列方式" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
@@ -1085,7 +1156,7 @@ static void LCGLaunch(NSDictionary *app){
     }
     if(!self.loaded){ // 无缓存(首次):直接同步读目录上屏
         NSMutableArray *list=[NSMutableArray array];
-        for(NSDictionary *a in LCGScanApps()) if(![a[@"hidden"] boolValue]&&SafeString(a[@"folder"]).length)[list addObject:a];
+        for(NSDictionary *a in LCGScanApps()) if(SafeString(a[@"folder"]).length)[list addObject:a];
         [list sortUsingComparator:^NSComparisonResult(NSDictionary *x,NSDictionary *y){
             return [SafeStringOr(x[@"name"],@"") localizedStandardCompare:SafeStringOr(y[@"name"],@"")];}];
         self.allApps=list; self.loaded=YES; self.dirSig=LCGDirSignature(); [self applyQuery];
@@ -1104,11 +1175,10 @@ static void LCGLaunch(NSDictionary *app){
     }
     self.scanning=YES;
     NSString *sigAtScan=LCGDirSignature();
-    // 扫描放后台（读 Info.plist），回主线程刷；隐藏 App 不显示，同原版
+    // 扫描放后台（读 Info.plist），回主线程刷；隐藏 App 按原生隐藏区规则显示
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         NSMutableArray *list=[NSMutableArray array];
         for(NSDictionary *a in LCGScanApps()){
-            if([a[@"hidden"] boolValue])continue;
             if(!SafeString(a[@"folder"]).length)continue;
             [list addObject:a];
         }
@@ -1124,32 +1194,116 @@ static void LCGLaunch(NSDictionary *app){
         });
     });
 }
+- (BOOL)lcgStrictHiding{
+    Class u=NSClassFromString(@"LCSharedUtils");
+    SEL sel=NSSelectorFromString(@"appGroupID");
+    if(u&&[u respondsToSelector:sel]){
+        id gid=((id(*)(id,SEL))objc_msgSend)(u,sel);
+        if([gid isKindOfClass:NSString.class]&&[gid length]){
+            NSUserDefaults *suite=[[NSUserDefaults alloc] initWithSuiteName:gid];
+            if(suite)return [suite boolForKey:@"LCStrictHiding"];
+        }
+    }
+    return [UD() boolForKey:@"LCStrictHiding"];
+}
+- (id)lcgSharedModel{
+    // 原生 SharedModel:从宿主 VC 的 ivar 里找,解锁状态与原生共用同一份
+    NSMutableArray *stack=[NSMutableArray array];
+    if(self.parentViewController)[stack addObject:self.parentViewController];
+    NSMutableSet *seen=[NSMutableSet set];
+    while(stack.count){
+        UIViewController *vc=stack.lastObject; [stack removeLastObject];
+        if(!vc||[seen containsObject:vc])continue; [seen addObject:vc];
+        for(Class c=[vc class];c&&c!=NSObject.class;c=class_getSuperclass(c)){
+            unsigned n=0; Ivar *ivs=class_copyIvarList(c,&n);
+            for(unsigned i=0;i<n;i++){
+                const char *t=ivar_getTypeEncoding(ivs[i]);
+                if(!t||t[0]!='@')continue;
+                @try{ id v=object_getIvar(vc,ivs[i]);
+                    if(v&&[NSStringFromClass([v class]) containsString:@"SharedModel"])return v;
+                }@catch(NSException *e){}
+            }
+            if(ivs)free(ivs);
+        }
+        for(UIViewController *ch in vc.childViewControllers)if(ch!=self)[stack addObject:ch];
+        if(vc.navigationController)for(UIViewController *v in vc.navigationController.viewControllers)
+            if(v!=self)[stack addObject:v];
+    }
+    return nil;
+}
+- (BOOL)lcgHiddenUnlocked{
+    if(_hiddenUnlocked)return YES;
+    id m=[self lcgSharedModel];
+    @try{ if(m&&[[m valueForKey:@"isHiddenAppUnlocked"] boolValue]){ _hiddenUnlocked=YES; return YES; } }
+    @catch(NSException *e){}
+    return NO;
+}
+- (void)unlockHiddenApps{
+    if([self lcgHiddenUnlocked]){ [self applyQuery]; return; }
+    // 同原生 LCUtils.authenticateUser:deviceOwnerAuthentication,无密码视为成功
+    LAContext *ctx=[LAContext new]; NSError *err=nil;
+    void (^done)(BOOL)=^(BOOL ok){
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(!ok)return;
+            self.hiddenUnlocked=YES;
+            id m=[self lcgSharedModel];
+            @try{ [m setValue:@YES forKey:@"isHiddenAppUnlocked"]; }@catch(NSException *e){}
+            [self applyQuery];
+        });
+    };
+    if([ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&err]){
+        NSString *reason=NSLocalizedString(@"lc.utils.requireAuthentication",nil);
+        if(!reason.length||[reason isEqualToString:@"lc.utils.requireAuthentication"])reason=@"验证身份以显示隐藏的 App";
+        [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason
+            reply:^(BOOL success,NSError *e){ done(success); }];
+    }else if(err.code==LAErrorPasscodeNotSet)done(YES);
+    else done(NO);
+}
 - (void)applyQuery{
     NSString *q=[self.query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    if(!q.length)self.apps=self.allApps?:@[];
-    else{
-        NSMutableArray *out=[NSMutableArray array];
-        for(NSDictionary *a in self.allApps?:@[])
-            if([SafeStringOr(a[@"name"],@"") localizedCaseInsensitiveContainsString:q]||
-               [SafeStringOr(a[@"bundleId"],@"") localizedCaseInsensitiveContainsString:q])
-                [out addObject:a];
-        self.apps=out;
-    }
+    NSArray *base=self.allApps?:@[];
     NSArray *order=[UD() objectForKey:@"LCGrid.order"];
     if([order isKindOfClass:NSArray.class]&&order.count&&!q.length){
         NSMutableArray *sorted=[NSMutableArray array];
         NSMutableDictionary *byId=[NSMutableDictionary dictionary];
-        for(NSDictionary *a in self.apps)if(SafeString(a[@"bundleId"]))byId[a[@"bundleId"]]=a;
+        for(NSDictionary *a in base)if(SafeString(a[@"bundleId"]))byId[a[@"bundleId"]]=a;
         for(NSString *bid in order)if(byId[bid]){ [sorted addObject:byId[bid]]; [byId removeObjectForKey:bid]; }
-        for(NSDictionary *a in self.apps)if(SafeString(a[@"bundleId"])&&byId[a[@"bundleId"]]){ [sorted addObject:a]; [byId removeObjectForKey:a[@"bundleId"]]; }
-        self.apps=sorted; self.allApps=sorted;
+        for(NSDictionary *a in base)if(SafeString(a[@"bundleId"])&&byId[a[@"bundleId"]]){ [sorted addObject:a]; [byId removeObjectForKey:a[@"bundleId"]]; }
+        for(NSDictionary *a in base)if(!SafeString(a[@"bundleId"]))[sorted addObject:a];
+        base=sorted; self.allApps=sorted;
     }
+    BOOL unlocked=[self lcgHiddenUnlocked];
+    NSMutableArray *visible=[NSMutableArray array],*hidden=[NSMutableArray array];
+    for(NSDictionary *a in base){
+        BOOL match=!q.length
+            ||[SafeStringOr(a[@"name"],@"") localizedCaseInsensitiveContainsString:q]
+            ||[SafeStringOr(a[@"bundleId"],@"") localizedCaseInsensitiveContainsString:q];
+        if([a[@"hidden"] boolValue]){
+            // 原生:未解锁时隐藏列表不按搜索过滤(骨架数不变,不泄露);解锁后才过滤
+            if(!unlocked||match)[hidden addObject:a];
+        }else if(match)[visible addObject:a];
+    }
+    NSMutableArray *display=[NSMutableArray arrayWithArray:visible];
+    // 原生隐藏区:严格隐藏开=解锁才出现整区;关=有隐藏 App 就出现,未解锁骨架占位点按解锁
+    BOOL strict=[self lcgStrictHiding];
+    if(strict){
+        if(unlocked){
+            [display addObject:@{@"lcgSpecial":@1,@"name":@"隐藏的 App"}];
+            if(hidden.count)[display addObjectsFromArray:hidden];
+            else [display addObject:@{@"lcgSpecial":@3,@"name":@"在 App 设置中开启「隐藏 App」后，它会出现在这里。"}];
+        }
+    }else if(hidden.count){
+        [display addObject:@{@"lcgSpecial":@1,@"name":@"隐藏的 App"}];
+        if(unlocked)[display addObjectsFromArray:hidden];
+        else for(NSUInteger i=0;i<hidden.count;i++)[display addObject:@{@"lcgSpecial":@2}];
+    }
+    self.apps=display;
     _cv.dragInteractionEnabled=!q.length&&!_searchMode;
-    self.footer.text=(q.length&&!self.apps.count)?@"无结果":
-        [NSString stringWithFormat:@"共 %lu 个 App",(unsigned long)self.apps.count];
+    NSUInteger count=unlocked?visible.count+hidden.count:visible.count;
+    self.footer.text=(q.length&&!count)?@"无结果":
+        [NSString stringWithFormat:@"共 %lu 个 App",(unsigned long)count];
     [self.cv reloadData];
     if(_searchMode&&!_userScrolledDuringKb){
-        // 输入过滤后结果变少,offset可能停在空白区,靠上对齐
         CGFloat top=-_cv.contentInset.top;
         if(_cv.contentOffset.y<top)_cv.contentOffset=CGPointMake(0,top);
     }
@@ -1158,6 +1312,11 @@ static void LCGLaunch(NSDictionary *app){
     return (NSInteger)self.apps.count;
 }
 - (CGSize)collectionView:(UICollectionView*)cv layout:(UICollectionViewLayout*)l sizeForItemAtIndexPath:(NSIndexPath*)ip{
+    if(ip.item<(NSInteger)self.apps.count){
+        NSInteger sp=[self.apps[ip.item][@"lcgSpecial"] integerValue];
+        if(sp==1)return CGSizeMake(MAX(1,cv.bounds.size.width-36),40);
+        if(sp==3)return CGSizeMake(MAX(1,cv.bounds.size.width-36),44);
+    }
     NSInteger cols=MAX(2,self.columns);
     if(cv.bounds.size.width<80)return CGSizeMake(1,1); // 挂载未布局时负尺寸会崩
     CGFloat avail=cv.bounds.size.width-36-(cols-1)*10;
@@ -1176,283 +1335,128 @@ static void LCGLaunch(NSDictionary *app){
 }
 - (void)collectionView:(UICollectionView*)cv didSelectItemAtIndexPath:(NSIndexPath*)ip{
     if(_searchField.isFirstResponder)[_searchField resignFirstResponder];
-    if(ip.item<(NSInteger)self.apps.count)LCGLaunch(self.apps[ip.item]);
+    if(ip.item>=(NSInteger)self.apps.count)return;
+    NSDictionary *app=self.apps[ip.item];
+    NSInteger sp=[app[@"lcgSpecial"] integerValue];
+    if(sp==2){ [self unlockHiddenApps]; return; } // 原生:点骨架解锁
+    if(sp)return;
+    LCGLaunch(app);
 }
 
 // ---------- 原生长按菜单 ----------
-// 只加排版,原生功能全保留:长按优先触发原生 LC 的菜单(menu(for:)等),
-// 找不到原生入口时按原生逻辑逐项复刻(bundleId头/打开数据文件夹/启动/
-// 添加到主屏幕>/设置/卸载),动作走原生 scheme/shareddocuments/文件操作。
-- (NSArray*)lcgIvarObjects:(id)obj{
-    NSMutableArray *out=[NSMutableArray array];
-    if(!obj)return out;
-    for(Class c=[obj class];c&&c!=NSObject.class;c=class_getSuperclass(c)){
-        unsigned n=0; Ivar *ivs=class_copyIvarList(c,&n);
-        for(unsigned i=0;i<n;i++){
-            const char *t=ivar_getTypeEncoding(ivs[i]);
-            if(!t||t[0]!='@')continue;
-            @try{ id v=object_getIvar(obj,ivs[i]); if(v)[out addObject:v]; }@catch(NSException *e){}
-        }
-        if(ivs)free(ivs);
+// 只改排版,原生全保留:长按菜单直接取原生 LC 自己的菜单对象
+// (banner 的 UIContextMenuInteraction / 原生网格 collectionView delegate),
+// 菜单里的设置就是原生 LCAppSettingsView 页。找不到原生菜单就不弹,
+// 绝不自造菜单/设置页冒充原生。
+- (BOOL)lcgMenu:(UIMenu*)menu matchesApp:(NSDictionary*)app{
+    if(!menu)return NO;
+    NSMutableSet *ids=[NSMutableSet set];
+    for(NSString *k in @[@"folder",@"bundleId",@"cfBundleId"])
+        if(SafeString(app[k]).length)[ids addObject:SafeString(app[k])];
+    if(SafeString(app[@"path"]).length)[ids addObject:SafeString(app[@"path"]).lastPathComponent];
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:menu];
+    while(stack.count){
+        UIMenuElement *el=stack.lastObject; [stack removeLastObject];
+        if(el.title.length&&[ids containsObject:el.title])return YES;
+        if([el isKindOfClass:UIMenu.class])[stack addObjectsFromArray:((UIMenu*)el).children];
     }
-    return out;
-}
-- (BOOL)lcgObject:(id)obj matchesApp:(NSDictionary*)app depth:(NSInteger)depth{
-    if(!obj||depth<0)return NO;
-    NSString *bid=SafeString(app[@"bundleId"]),*folder=SafeString(app[@"folder"]),*path=SafeString(app[@"path"]);
-    if([obj isKindOfClass:NSString.class]){
-        NSString *v=obj;
-        return (bid.length&&[v isEqualToString:bid])||(folder.length&&[v isEqualToString:folder])
-            ||(path.length&&[v isEqualToString:path]);
-    }
-    if(depth==0)return NO;
-    for(id v in [self lcgIvarObjects:obj])
-        if([self lcgObject:v matchesApp:app depth:depth-1])return YES;
     return NO;
 }
-- (NSArray*)lcgNativeCandidates{
-    NSMutableArray *out=[NSMutableArray array];
-    NSMutableArray *stack=[NSMutableArray array];
-    if(self.parentViewController)[stack addObject:self.parentViewController];
-    while(stack.count){
-        UIViewController *vc=stack.lastObject; [stack removeLastObject];
-        if(!vc||[out containsObject:vc])continue;
-        [out addObject:vc];
-        for(UIViewController *ch in vc.childViewControllers)if(ch!=self)[stack addObject:ch];
-        if(vc.navigationController)for(UIViewController *v in vc.navigationController.viewControllers)
-            if(v!=self&&![out containsObject:v])[stack addObject:v];
-    }
-    // 候选对象:宿主VC及其 ivar 里的共享模型等
-    NSMutableArray *objs=[NSMutableArray arrayWithArray:out];
-    for(id vc in out)for(id v in [self lcgIvarObjects:vc]){
-        NSString *cn=NSStringFromClass([v class]);
-        if([cn containsString:@"Shared"]||[cn containsString:@"AppList"]||[cn containsString:@"Model"])
-            if(![objs containsObject:v])[objs addObject:v];
-    }
-    return objs;
-}
-- (id)lcgNativeModelForApp:(NSDictionary*)app candidates:(NSArray*)cands{
-    for(id owner in cands){
-        NSMutableArray *pools=[NSMutableArray arrayWithObject:owner];
-        for(id v in [self lcgIvarObjects:owner])[pools addObject:v];
-        for(id pool in pools){
-            NSArray *items=nil;
-            if([pool isKindOfClass:NSArray.class])items=pool;
-            else{
-                NSMutableArray *sub=[NSMutableArray array];
-                for(id v in [self lcgIvarObjects:pool])
-                    if([v isKindOfClass:NSArray.class])[sub addObjectsFromArray:v];
-                items=sub;
-            }
-            for(id m in items){
-                NSString *cn=NSStringFromClass([m class]);
-                if(!([cn containsString:@"AppModel"]||[cn containsString:@"AppInfo"]))continue;
-                if([self lcgObject:m matchesApp:app depth:2])return m;
-            }
-        }
-    }
-    return nil;
+- (UIMenu*)lcgMenuFromConfiguration:(UIContextMenuConfiguration*)cfg app:(NSDictionary*)app{
+    if(!cfg)return nil;
+    UIMenu *menu=nil;
+    @try{ id provider=[cfg valueForKey:@"actionProvider"];
+        if(provider)menu=((UIMenu*(^)(NSArray*))provider)(@[]); }@catch(NSException *e){}
+    return [self lcgMenu:menu matchesApp:app]?menu:nil;
 }
 - (UIMenu*)lcgNativeMenuForApp:(NSDictionary*)app{
     @try{
-        NSArray *cands=[self lcgNativeCandidates];
-        id model=[self lcgNativeModelForApp:app candidates:cands];
-        if(!model)return nil;
-        for(NSString *name in @[@"menuFor:",@"menuForModel:",@"contextMenuFor:",
-                                 @"makeMenuFor:",@"appMenuFor:",@"menuWithModel:"]){
-            SEL sel=NSSelectorFromString(name);
-            for(id owner in cands){
-                if(![owner respondsToSelector:sel])continue;
-                id r=((id(*)(id,SEL,id))objc_msgSend)(owner,sel,model);
-                if([r isKindOfClass:UIMenu.class]){ LCG_LOG(@"native menu via %@",name); return r; }
+        NSMutableSet *seen=[NSMutableSet set];
+        // 1) 原生视图树里的 UIContextMenuInteraction(banner 长按)与原生网格 collectionView
+        NSMutableArray *views=[NSMutableArray array];
+        for(UIScene *sc in UIApplication.sharedApplication.connectedScenes)if([sc isKindOfClass:UIWindowScene.class])for(UIWindow *w in ((UIWindowScene*)sc).windows)if(w.rootViewController)[views addObject:w];
+        while(views.count){
+            UIView *v=views.lastObject; [views removeLastObject];
+            if(v==self.view)continue; // 不查自己的覆盖层
+            for(id<UIInteraction> inter in v.interactions){
+                if(![inter isKindOfClass:UIContextMenuInteraction.class])continue;
+                id<UIContextMenuInteractionDelegate> d=((UIContextMenuInteraction*)inter).delegate;
+                if(!d||d==(id)self||[seen containsObject:d])continue;
+                [seen addObject:d];
+                if([d respondsToSelector:@selector(contextMenuInteraction:configurationForMenuAtLocation:)]){
+                    UIContextMenuConfiguration *cfg=[d contextMenuInteraction:(UIContextMenuInteraction*)inter
+                        configurationForMenuAtLocation:CGPointZero];
+                    UIMenu *m=[self lcgMenuFromConfiguration:cfg app:app];
+                    if(m){ LCG_LOG(@"native menu via interaction %@",NSStringFromClass([d class])); return m; }
+                }
             }
+            if([v isKindOfClass:UICollectionView.class]&&v!=_cv){
+                UICollectionView *ncv=(UICollectionView*)v;
+                id<UICollectionViewDelegate> d=ncv.delegate;
+                if(d&&d!=(id)self&&![seen containsObject:d]
+                   &&[d respondsToSelector:@selector(collectionView:contextMenuConfigurationForItemAtIndexPath:point:)]){
+                    [seen addObject:d];
+                    NSInteger sections=1;
+                    @try{ if([ncv.dataSource respondsToSelector:@selector(numberOfSectionsInCollectionView:)])
+                        sections=[ncv.dataSource numberOfSectionsInCollectionView:ncv]; }@catch(NSException *e){}
+                    for(NSInteger sec=0;sec<sections;sec++){
+                        NSInteger items=0;
+                        @try{ items=[ncv.dataSource collectionView:ncv numberOfItemsInSection:sec]; }
+                        @catch(NSException *e){}
+                        for(NSInteger i=0;i<MIN(items,500);i++){
+                            NSIndexPath *ip=[NSIndexPath indexPathForItem:i inSection:sec];
+                            UIContextMenuConfiguration *cfg=nil;
+                            @try{ cfg=[d collectionView:ncv contextMenuConfigurationForItemAtIndexPath:ip point:CGPointZero]; }
+                            @catch(NSException *e){}
+                            UIMenu *m=[self lcgMenuFromConfiguration:cfg app:app];
+                            if(m){ LCG_LOG(@"native menu via grid delegate %@",NSStringFromClass([d class])); return m; }
+                        }
+                    }
+                }
+            }
+            for(UIView *sub in v.subviews)[views addObject:sub];
+        }
+        // 2) 宿主 VC 树里直接响应 contextMenuInteraction 的原生 VC(banner VC)
+        NSMutableArray *stack=[NSMutableArray array];
+        for(UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+            if([sc isKindOfClass:UIWindowScene.class])
+                for(UIWindow *w in ((UIWindowScene*)sc).windows)
+                    if(w.rootViewController)[stack addObject:w.rootViewController];
+        NSMutableSet *seenVC=[NSMutableSet set];
+        while(stack.count){
+            UIViewController *vc=stack.lastObject; [stack removeLastObject];
+            if(!vc||vc==self||[seenVC containsObject:vc])continue;
+            [seenVC addObject:vc];
+            if(![seen containsObject:vc]
+               &&[vc respondsToSelector:@selector(contextMenuInteraction:configurationForMenuAtLocation:)]){
+                [seen addObject:vc];
+                UIContextMenuConfiguration *cfg=nil;
+                @try{ cfg=[(id<UIContextMenuInteractionDelegate>)vc
+                    contextMenuInteraction:(UIContextMenuInteraction*)nil configurationForMenuAtLocation:CGPointZero]; }
+                @catch(NSException *e){}
+                UIMenu *m=[self lcgMenuFromConfiguration:cfg app:app];
+                if(m){ LCG_LOG(@"native menu via vc %@",NSStringFromClass(vc.class)); return m; }
+            }
+            for(UIViewController *ch in vc.childViewControllers)if(ch!=self)[stack addObject:ch];
+            if(vc.presentedViewController)[stack addObject:vc.presentedViewController];
+            if([vc isKindOfClass:UINavigationController.class])
+                for(UIViewController *v in ((UINavigationController*)vc).viewControllers)[stack addObject:v];
+            if([vc isKindOfClass:UITabBarController.class])
+                for(UIViewController *v in ((UITabBarController*)vc).viewControllers?:@[])[stack addObject:v];
         }
     }@catch(NSException *e){ LCG_LOG(@"native menu exception %@",e); }
+    LCG_LOG(@"native menu not found for %@, no substitute menu",SafeString(app[@"folder"]));
     return nil;
-}
-- (BOOL)lcgNativeSettingsForApp:(NSDictionary*)app{
-    @try{
-        NSArray *cands=[self lcgNativeCandidates];
-        id model=[self lcgNativeModelForApp:app candidates:cands];
-        if(!model)return NO;
-        for(NSString *name in @[@"openSettingsFor:",@"showSettingsFor:",@"settingsFor:",
-                                 @"openAppSettingsFor:",@"showAppSettingsFor:"]){
-            SEL sel=NSSelectorFromString(name);
-            for(id owner in cands)if([owner respondsToSelector:sel]){
-                ((void(*)(id,SEL,id))objc_msgSend)(owner,sel,model); return YES;
-            }
-        }
-    }@catch(NSException *e){}
-    return NO;
-}
-- (NSString*)lcgLaunchURLString:(NSDictionary*)app{
-    NSString *folder=SafeString(app[@"folder"]); if(!folder.length)return nil;
-    NSString *u=[NSString stringWithFormat:@"livecontainer://livecontainer-launch?bundle-name=%@",
-        [folder stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet]];
-    NSString *c=SafeString(app[@"container"]);
-    if(c.length)u=[u stringByAppendingFormat:@"&container-folder-name=%@",
-        [c stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet]];
-    return u;
-}
-- (NSString*)lcgDataFolderPath:(NSDictionary*)app{
-    NSString *uuid=SafeString(app[@"container"]); if(!uuid.length)return nil;
-    NSMutableArray *bases=[NSMutableArray array];
-    NSString *docs=LCGDocuments(); if(docs)[bases addObject:docs];
-    NSString *group=[NSUserDefaults respondsToSelector:@selector(lcAppGroupPath)]?NSUserDefaults.lcAppGroupPath:nil;
-    if(group.length){ [bases addObject:group]; [bases addObject:[group stringByAppendingPathComponent:@"LiveContainer"]]; }
-    for(NSString *b in bases)for(NSString *rel in @[@"Data",@""]){
-        NSString *p=[[b stringByAppendingPathComponent:rel] stringByAppendingPathComponent:uuid];
-        BOOL isDir=NO;
-        if([NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&isDir]&&isDir)return p;
-    }
-    return docs?[[docs stringByAppendingPathComponent:@"Data"] stringByAppendingPathComponent:uuid]:nil;
-}
-- (void)lcgAlert:(NSString*)title msg:(NSString*)msg{
-    UIAlertController *ac=[UIAlertController alertControllerWithTitle:title message:msg
-        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-- (void)lcgOpenDataFolder:(NSDictionary*)app{
-    NSString *p=[self lcgDataFolderPath:app];
-    if(!p.length){ [self lcgAlert:@"打开数据文件夹" msg:@"该 App 还没有数据文件夹，先启动一次再试。"]; return; }
-    NSString *enc=[p stringByAddingPercentEncodingWithAllowedCharacters:
-        [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-._~"]];
-    NSURL *url=[NSURL URLWithString:[@"shareddocuments://" stringByAppendingString:enc]];
-    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL ok){
-        if(!ok)[self lcgAlert:@"打开数据文件夹" msg:p];
-    }];
-}
-- (void)lcgShareItems:(NSArray*)items{
-    UIActivityViewController *vc=[[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
-    vc.popoverPresentationController.sourceView=self.view;
-    vc.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),1,1);
-    vc.popoverPresentationController.permittedArrowDirections=0;
-    [self presentViewController:vc animated:YES completion:nil];
-}
-- (void)lcgSaveIcon:(NSDictionary*)app{
-    UIImage *img=LCGIconSync(SafeString(app[@"path"]));
-    if(!img){ [self lcgAlert:@"保存应用图标" msg:@"没找到图标。"]; return; }
-    NSString *name=[SafeStringOr(app[@"name"],@"App") stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
-    NSString *file=[NSTemporaryDirectory() stringByAppendingPathComponent:[name stringByAppendingString:@" Icon.png"]];
-    [UIImagePNGRepresentation(img) writeToFile:file atomically:YES];
-    [self lcgShareItems:@[[NSURL fileURLWithPath:file]]];
-}
-- (void)lcgCreateAppClip:(NSDictionary*)app{
-    NSString *url=[self lcgLaunchURLString:app]; if(!url)return;
-    UIImage *img=LCGIconSync(SafeString(app[@"path"]));
-    NSString *name=SafeStringOr(app[@"name"],@"App");
-    NSMutableDictionary *clip=[NSMutableDictionary dictionaryWithDictionary:@{
-        @"FullScreen":@NO,@"IsRemovable":@YES,@"Label":name,@"Precomposed":@YES,@"URL":url,
-        @"PayloadDescription":name,@"PayloadDisplayName":name,
-        @"PayloadIdentifier":[NSString stringWithFormat:@"app.livecontainer.webclip.%@",SafeStringOr(app[@"bundleId"],@"app")],
-        @"PayloadOrganization":@"LiveContainer",@"PayloadType":@"com.apple.webClip.managed",
-        @"PayloadUUID":NSUUID.UUID.UUIDString,@"PayloadVersion":@1}];
-    if(img)clip[@"Icon"]=UIImagePNGRepresentation(img);
-    NSDictionary *profile=@{@"PayloadContent":@[clip],@"PayloadDisplayName":name,
-        @"PayloadIdentifier":[NSString stringWithFormat:@"app.livecontainer.webclip.profile.%@",SafeStringOr(app[@"bundleId"],@"app")],
-        @"PayloadRemovalDisallowed":@NO,@"PayloadType":@"Configuration",
-        @"PayloadUUID":NSUUID.UUID.UUIDString,@"PayloadVersion":@1};
-    NSData *data=[NSPropertyListSerialization dataWithPropertyList:profile format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-    if(!data){ [self lcgAlert:@"创建 App Clip" msg:@"生成失败。"]; return; }
-    NSString *file=[NSTemporaryDirectory() stringByAppendingPathComponent:
-        [[name stringByReplacingOccurrencesOfString:@"/" withString:@"_"] stringByAppendingString:@".mobileconfig"]];
-    [data writeToFile:file atomically:YES];
-    [self lcgShareItems:@[[NSURL fileURLWithPath:file]]];
-}
-- (void)lcgAppSettings:(NSDictionary*)app{
-    if([self lcgNativeSettingsForApp:app])return;
-    NSString *name=SafeStringOr(app[@"name"],@"App");
-    UIAlertController *ac=[UIAlertController alertControllerWithTitle:name
-        message:[NSString stringWithFormat:@"%@\n版本 %@",SafeStringOr(app[@"bundleId"],@""),SafeStringOr(app[@"version"],@"")]
-        preferredStyle:UIAlertControllerStyleActionSheet];
-    [ac addAction:[UIAlertAction actionWithTitle:@"隐藏 App" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        NSString *p=[SafeString(app[@"path"]) stringByAppendingPathComponent:@"LCAppInfo.plist"];
-        NSMutableDictionary *d=[NSMutableDictionary dictionaryWithContentsOfFile:p]?:[NSMutableDictionary dictionary];
-        d[@"isHidden"]=@YES; [d writeToFile:p atomically:YES];
-        [self reloadApps:YES];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"复制 Bundle ID" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        UIPasteboard.generalPasteboard.string=SafeString(app[@"bundleId"]);
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"打开数据文件夹" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        [self lcgOpenDataFolder:app];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"卸载" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
-        [self lcgUninstall:app];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    ac.popoverPresentationController.sourceView=self.view;
-    ac.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),1,1);
-    ac.popoverPresentationController.permittedArrowDirections=0;
-    [self presentViewController:ac animated:YES completion:nil];
-}
-- (void)lcgUninstall:(NSDictionary*)app{
-    NSString *name=SafeStringOr(app[@"name"],@"App");
-    UIAlertController *ac=[UIAlertController alertControllerWithTitle:@"卸载"
-        message:[NSString stringWithFormat:@"确定卸载 %@？",name] preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"卸载" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
-        NSString *data=[self lcgDataFolderPath:app];
-        void (^doDelete)(BOOL)=^(BOOL removeData){
-            NSString *path=SafeString(app[@"path"]);
-            NSError *err=nil;
-            if(!([path containsString:@"/Applications/"]&&[path hasSuffix:@".app"])||
-               ![NSFileManager.defaultManager removeItemAtPath:path error:&err]){
-                [self lcgAlert:@"卸载失败" msg:err.localizedDescription?:path]; return;
-            }
-            if(removeData&&data.length)[NSFileManager.defaultManager removeItemAtPath:data error:nil];
-            [self reloadApps:YES];
-        };
-        if(!data.length){ doDelete(NO); return; }
-        UIAlertController *ac2=[UIAlertController alertControllerWithTitle:@"删除数据"
-            message:[NSString stringWithFormat:@"同时删除 %@ 的数据文件夹？",name] preferredStyle:UIAlertControllerStyleAlert];
-        [ac2 addAction:[UIAlertAction actionWithTitle:@"保留" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ doDelete(NO); }]];
-        [ac2 addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){ doDelete(YES); }]];
-        [self presentViewController:ac2 animated:YES completion:nil];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
 }
 - (UIContextMenuConfiguration*)collectionView:(UICollectionView*)cv
     contextMenuConfigurationForItemAtIndexPath:(NSIndexPath*)ip point:(CGPoint)pt{
     if(ip.item>=(NSInteger)self.apps.count)return nil;
     NSDictionary *app=self.apps[ip.item];
+    if([app[@"lcgSpecial"] integerValue])return nil;
+    UIMenu *native=[self lcgNativeMenuForApp:app];
+    if(!native)return nil; // 原生菜单取不到就不弹,绝不自造
     return [UIContextMenuConfiguration configurationWithIdentifier:ip previewProvider:nil
-        actionProvider:^UIMenu*(NSArray<UIMenuElement*> *suggested){
-        UIMenu *native=[self lcgNativeMenuForApp:app];
-        if(native)return native; // 原生菜单原样触发,功能全保留
-        NSMutableArray *items=[NSMutableArray array];
-        if(SafeString(app[@"container"]).length)
-            [items addObject:[UIAction actionWithTitle:@"打开数据文件夹"
-                image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(__kindof UIAction *a){
-                [self lcgOpenDataFolder:app]; }]];
-        [items addObject:[UIAction actionWithTitle:@"启动"
-            image:[UIImage systemImageNamed:@"play.fill"] identifier:nil handler:^(__kindof UIAction *a){
-            LCGLaunch(app); }]];
-        UIMenu *home=[UIMenu menuWithTitle:@"添加到主屏幕"
-            image:[UIImage systemImageNamed:@"plus.app"] identifier:nil
-            options:0 children:@[
-            [UIAction actionWithTitle:@"复制启动链接" image:[UIImage systemImageNamed:@"link"]
-                identifier:nil handler:^(__kindof UIAction *a){
-                UIPasteboard.generalPasteboard.string=[self lcgLaunchURLString:app]; }],
-            [UIAction actionWithTitle:@"保存应用图标" image:[UIImage systemImageNamed:@"square.and.arrow.down"]
-                identifier:nil handler:^(__kindof UIAction *a){ [self lcgSaveIcon:app]; }],
-            [UIAction actionWithTitle:@"创建 App Clip" image:[UIImage systemImageNamed:@"appclip"]
-                identifier:nil handler:^(__kindof UIAction *a){ [self lcgCreateAppClip:app]; }],
-        ]];
-        [items addObject:home];
-        [items addObject:[UIAction actionWithTitle:@"设置"
-            image:[UIImage systemImageNamed:@"gear"] identifier:nil handler:^(__kindof UIAction *a){
-            [self lcgAppSettings:app]; }]];
-        UIAction *un=[UIAction actionWithTitle:@"卸载"
-            image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(__kindof UIAction *a){
-            [self lcgUninstall:app]; }];
-        un.attributes=UIMenuElementAttributesDestructive;
-        [items addObject:un];
-        UIMenu *section=[UIMenu menuWithTitle:SafeStringOr(app[@"bundleId"],@"") image:nil identifier:nil
-            options:UIMenuOptionsDisplayInline children:items];
-        return [UIMenu menuWithTitle:@"" children:@[section]];
-    }];
+        actionProvider:^UIMenu*(NSArray<UIMenuElement*> *suggested){ return native; }];
 }
 - (UITargetedPreview*)collectionView:(UICollectionView*)cv
     previewForHighlightingContextMenuWithConfiguration:(UIContextMenuConfiguration*)cfg{
@@ -1467,6 +1471,7 @@ static void LCGLaunch(NSDictionary *app){
 - (NSArray<UIDragItem*>*)collectionView:(UICollectionView*)cv itemsForBeginningDragSession:(id<UIDragSession>)session
     atIndexPath:(NSIndexPath*)ip{
     if(_query.length||_searchMode||ip.item>=(NSInteger)self.apps.count)return @[];
+    if([self.apps[ip.item][@"lcgSpecial"] integerValue])return @[];
     UIDragItem *item=[[UIDragItem alloc] initWithItemProvider:[NSItemProvider new]];
     item.localObject=@(ip.item);
     return @[item];
@@ -1484,18 +1489,11 @@ static void LCGLaunch(NSDictionary *app){
 - (void)collectionView:(UICollectionView*)cv performDropWithCoordinator:(id<UICollectionViewDropCoordinator>)coordinator{
     id<UICollectionViewDropItem> di=coordinator.items.firstObject;
     NSIndexPath *src=di.sourceIndexPath, *dst=coordinator.destinationIndexPath;
-    if(!src||!dst||src.item==dst.item||src.item>=(NSInteger)self.allApps.count)return;
-    NSInteger to=MIN(dst.item,(NSInteger)self.allApps.count-1);
-    NSMutableArray *m=[self.allApps mutableCopy];
-    id obj=m[src.item]; [m removeObjectAtIndex:src.item]; [m insertObject:obj atIndex:to];
-    self.allApps=m; self.apps=m;
-    NSMutableArray *order=[NSMutableArray array];
-    for(NSDictionary *a in m)if(SafeString(a[@"bundleId"]))[order addObject:a[@"bundleId"]];
-    [UD() setObject:order forKey:@"LCGrid.order"];
-    LCGCacheWrite(LCGColumns(),m);
-    [cv performBatchUpdates:^{ [cv moveItemAtIndexPath:src toIndexPath:[NSIndexPath indexPathForItem:to inSection:0]]; }
-        completion:nil];
-    [coordinator dropItem:di.dragItem toItemAtIndexPath:[NSIndexPath indexPathForItem:to inSection:0]];
+    if(!src||!dst||src.item==dst.item||src.item>=(NSInteger)self.apps.count||dst.item>=(NSInteger)self.apps.count)return;
+    if([self.apps[src.item][@"lcgSpecial"] integerValue]||[self.apps[dst.item][@"lcgSpecial"] integerValue])return;
+    [cv performBatchUpdates:^{ [cv moveItemAtIndexPath:src toIndexPath:dst]; } completion:nil];
+    [coordinator dropItem:di.dragItem toItemAtIndexPath:dst];
+    [self lcgReorderFromDisplay:src.item toDisplay:dst.item];
 }
 @end
 
