@@ -40,7 +40,7 @@ static NSArray<NSDictionary*> *LCGScanApps(void){
     NSString *group=[NSUserDefaults respondsToSelector:@selector(lcAppGroupPath)]?NSUserDefaults.lcAppGroupPath:nil;
     if(group.length)[dirs addObject:[group stringByAppendingPathComponent:@"LiveContainer/Applications"]];
     NSMutableSet *seen=[NSMutableSet set];
-    for(NSString *dir in dirs){
+    for(NSUInteger di=0;di<dirs.count;di++){ NSString *dir=dirs[di];
         for(NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]?:@[]){
             if(![name hasSuffix:@".app"])continue;
             NSString *appPath=[dir stringByAppendingPathComponent:name];
@@ -50,11 +50,14 @@ static NSArray<NSDictionary*> *LCGScanApps(void){
             NSString *bid=SafeString(lcInfo[@"LCOrignalBundleIdentifier"])?:SafeString(info[@"LCOrignalBundleIdentifier"])?:SafeString(info[@"CFBundleIdentifier"]);
             NSString *ver=SafeString(info[@"CFBundleShortVersionString"])?:SafeString(info[@"CFBundleVersion"]);
             NSString *disp=SafeString(info[@"CFBundleDisplayName"])?:SafeString(info[@"CFBundleName"])?:[name stringByDeletingPathExtension];
-            if(!bid||!ver||[seen containsObject:bid])continue;
-            [seen addObject:bid];
+            NSString *seenKey=[NSString stringWithFormat:@"%lu:%@",(unsigned long)di,name];
+            if(!bid||!ver||[seen containsObject:seenKey])continue;
+            [seen addObject:seenKey];
             [apps addObject:@{@"bundleId":bid,@"cfBundleId":SafeString(info[@"CFBundleIdentifier"])?:bid,
                 @"version":ver,@"name":disp,@"path":appPath,@"folder":name,
                 @"hidden":@([info[@"isHidden"] boolValue]||[lcInfo[@"isHidden"] boolValue]),
+                @"shared":@(di>0),@"jit":@([lcInfo[@"isJITNeeded"] boolValue]),
+                @"locked":@([lcInfo[@"isLocked"] boolValue]),@"bit32":@([lcInfo[@"is32bit"] boolValue]),
                 @"container":SafeString(lcInfo[@"LCDataUUID"])?:@""}];
         }
     }
@@ -150,7 +153,7 @@ static void LCGCacheWrite(NSInteger cols,NSArray *apps){
         NSMutableArray *slim=[NSMutableArray array];
         for(NSDictionary *a in apps){
             NSMutableDictionary *s=[NSMutableDictionary dictionary];
-            for(NSString *k in @[@"name",@"version",@"bundleId",@"cfBundleId",@"path",@"folder",@"container",@"hidden"])
+            for(NSString *k in @[@"name",@"version",@"bundleId",@"cfBundleId",@"path",@"folder",@"container",@"hidden",@"shared",@"jit",@"locked",@"bit32"])
                 if(a[k])s[k]=a[k];
             [slim addObject:s];
         }
@@ -399,7 +402,7 @@ static void LCGLaunch(NSDictionary *app){
 @end
 // ---------- 卡片 ----------
 @interface LCGCell : UICollectionViewCell
-@property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel,*dot;
+@property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel,*dot; @property UIStackView *badgeStack;
 @property NSString *appPath,*bundleId; @property NSInteger special; @property NSInteger cols; @property NSInteger laidOutCols; @property UIColor *previewColor;
 - (void)configure:(NSDictionary*)app columns:(NSInteger)cols updateVersion:(NSString*)updVer;
 @end
@@ -409,10 +412,11 @@ static void LCGLaunch(NSDictionary *app){
     CGFloat W=self.bounds.size.width,H=self.bounds.size.height;
     if(W<10||H<10)return;
     BOOL colsChanged=self.laidOutCols!=self.cols; self.laidOutCols=self.cols;
+    CGFloat tx=0,tw=W;
     if(self.cols<=2){ // 横向卡片：图标左、名称+版本右
         CGFloat s=MIN(48,H-20);
         self.iconView.frame=CGRectMake(14,(H-s)/2,s,s);
-        CGFloat tx=14+s+12, tw=W-tx-10;
+        tx=14+s+12; tw=W-tx-10;
         if(colsChanged){ // 字体/对齐只在列数变化时设,滚动复用不再反复触发布局
             self.nameLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
             self.nameLabel.textAlignment=NSTextAlignmentLeft; self.nameLabel.numberOfLines=1;
@@ -436,12 +440,23 @@ static void LCGLaunch(NSDictionary *app){
     }
     if(self.cols<=2)self.verLabel.hidden=NO;
     if(self.special==1||self.special==3){ // 隐藏区标题/提示:整行文字,同原生 title2 bold / 灰字提示
-        self.iconView.hidden=YES; self.verLabel.hidden=YES; self.dot.hidden=YES; self.updLabel.hidden=YES;
+        self.iconView.hidden=YES; self.verLabel.hidden=YES; self.dot.hidden=YES; self.updLabel.hidden=YES; self.badgeStack.hidden=YES;
         self.nameLabel.hidden=NO;
         self.nameLabel.frame=CGRectMake(2,0,W-4,H);
         return;
     }
     self.iconView.hidden=NO; self.nameLabel.hidden=NO;
+    // 原生角标:1-2列同原生横幅在名称后,3-6列同原生网格压图标右下
+    CGFloat bs=self.cols<=2?16:MIN(21,MAX(15,round(self.iconView.frame.size.width*0.33)));
+    NSUInteger bc=self.badgeStack.arrangedSubviews.count;
+    self.badgeStack.spacing=(self.cols>2&&bc>2)?-round(bs*0.31):(self.cols<=2?8:1);
+    CGFloat bw=bc?bs*bc+self.badgeStack.spacing*(bc-1):0;
+    if(self.cols<=2){
+        CGFloat nw=MIN([self.nameLabel sizeThatFits:CGSizeMake(tw,24)].width,MAX(0,tw-bw-(bc?8:0)));
+        self.nameLabel.frame=CGRectMake(tx,H/2-24,nw,24);
+        self.badgeStack.frame=CGRectMake(tx+nw+(bc?8:0),H/2-24+4,bw,bs);
+    }else self.badgeStack.frame=CGRectMake(CGRectGetMaxX(self.iconView.frame)+4-bw,CGRectGetMaxY(self.iconView.frame)+3-bs,bw,bs);
+    for(UIView *b in self.badgeStack.arrangedSubviews){b.layer.cornerRadius=bs/2;b.layer.borderColor=(self.cols<=2?UIColor.clearColor:UIColor.systemBackgroundColor).CGColor;}
     // 更新徽标同更新检测插件原生样式:红点=红圆白边感叹号压图标右上角,版本号=红胶囊 vX
     CGFloat iw=self.iconView.frame.size.width;
     CGFloat d=MIN(28,MAX(22,iw*0.34));
@@ -483,7 +498,8 @@ static void LCGLaunch(NSDictionary *app){
         _updLabel.layer.borderWidth=2; _updLabel.layer.borderColor=UIColor.whiteColor.CGColor;
         _updLabel.clipsToBounds=YES;
         [_updLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(badgeTapped)]];
-        for(UIView *v in @[_iconView,_nameLabel,_verLabel,_dot,_updLabel])[self.contentView addSubview:v];
+        _badgeStack=[UIStackView new]; _badgeStack.axis=UILayoutConstraintAxisHorizontal; _badgeStack.distribution=UIStackViewDistributionFillEqually; _badgeStack.userInteractionEnabled=NO;
+        for(UIView *v in @[_iconView,_nameLabel,_verLabel,_badgeStack,_dot,_updLabel])[self.contentView addSubview:v];
     }
     return self;
 }
@@ -521,7 +537,7 @@ static void LCGLaunch(NSDictionary *app){
         self.nameLabel.text=@""; self.verLabel.text=@"";
         self.nameLabel.backgroundColor=UIColor.tertiarySystemFillColor;
         self.nameLabel.layer.cornerRadius=6; self.nameLabel.clipsToBounds=YES;
-        self.dot.hidden=YES; self.updLabel.hidden=YES;
+        self.dot.hidden=YES; self.updLabel.hidden=YES; self.badgeStack.hidden=YES;
         [self setNeedsLayout]; return;
     }
     self.nameLabel.backgroundColor=UIColor.clearColor;
@@ -553,6 +569,25 @@ static void LCGLaunch(NSDictionary *app){
     self.contentView.layer.opaque=(cols<=2);
     self.nameLabel.text=SafeString(app[@"name"])?:@"";
     self.verLabel.text=SafeString(app[@"version"])?:@"";
+    for(UIView *b in self.badgeStack.arrangedSubviews)[b removeFromSuperview];
+    self.badgeStack.hidden=NO;
+    // 原生顺序/条件/颜色:共享弯箭头、JIT闪电(32位时不显示)、32、锁定(隐藏时不显示)
+    struct {BOOL on; NSString *sym,*txt,*color; UIColor *fallback;} badges[]={
+        {[app[@"shared"] boolValue],@"arrowshape.turn.up.left.fill",nil,@"BadgeColor",UIColor.systemOrangeColor},
+        {[app[@"jit"] boolValue]&&![app[@"bit32"] boolValue],@"bolt.fill",nil,@"JITBadgeColor",UIColor.systemPurpleColor},
+        {[app[@"bit32"] boolValue],nil,@"32",@"32BitBadgeColor",UIColor.systemBlueColor},
+        {[app[@"locked"] boolValue]&&![app[@"hidden"] boolValue],@"lock.fill",nil,@"BadgeColor",UIColor.systemOrangeColor}};
+    for(int i=0;i<4;i++)if(badges[i].on){
+        UILabel *b=[UILabel new]; b.backgroundColor=[UIColor colorNamed:badges[i].color]?:badges[i].fallback;
+        b.textColor=UIColor.whiteColor; b.textAlignment=NSTextAlignmentCenter; b.clipsToBounds=YES;
+        b.layer.borderWidth=cols>2?1:0;
+        if(badges[i].sym){
+            NSTextAttachment *at=[NSTextAttachment new];
+            at.image=[[UIImage systemImageNamed:badges[i].sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:cols<=2?8:10 weight:UIImageSymbolWeightBold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+            b.attributedText=[NSAttributedString attributedStringWithAttachment:at];
+        }else{b.text=badges[i].txt;b.font=[UIFont systemFontOfSize:cols<=2?8:9 weight:UIFontWeightBold];}
+        [self.badgeStack addArrangedSubview:b];
+    }
     BOOL hasUpd=updVer!=nil;
     BOOL pill=hasUpd&&LCGUpdateBadgeStyle()==1&&updVer.length;
     self.dot.hidden=!hasUpd||pill;

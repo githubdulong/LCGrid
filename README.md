@@ -23,7 +23,7 @@ A LiveContainer plugin that turns the app list into a 1–6 column grid, loads i
 - **新装 App 立即出现**：监听 App 目录变化，安装/卸载/覆盖装完成当场刷新列表，不用杀后台重进。
   **New installs appear immediately**: the app folder is watched, so installing, removing or overwriting an app refreshes the grid on the spot — no force-quit needed.
 - **更新标签**：装有更新检测插件时，有更新的 App 图标右上角显示同款徽标：红圆白边感叹号，或按其设置显示版本号红胶囊；点徽标打开更新检测插件原生菜单，数据实时同步。
-  **Update badge**: with the update-checker plugin installed, apps with an available update show the same badge at the icon's top-right: a red circle with a white exclamation mark, or a red version pill following its setting; tapping the badge opens the update checker's native menu, kept in sync live.
+  **Native badges**: shared-app curved arrow, JIT bolt, 32-bit and locked badges are preserved with native order, colors and conditions (1-2 columns after the name like the native banner; 3-6 columns at the icon bottom-right like the native grid). **Update badge**: with the update-checker plugin installed, apps with an available update show the same badge at the icon's top-right: a red circle with a white exclamation mark, or a red version pill following its setting; tapping the badge opens the update checker's native menu, kept in sync live.
 - **隐藏 App 按原生显示**：严格隐藏开时解锁后才出现「隐藏的 App」区；关时未解锁显示骨架占位、点按解锁，计数三击解锁，解锁状态与原生共用。
   **Hidden apps follow stock behavior**: with strict hiding on, the Hidden Apps section appears only after unlocking; with it off, locked hidden apps show as skeletons and tapping unlocks, triple-tapping the counter also unlocks, and the unlocked state is shared with stock LiveContainer.
 - 点卡片走 LiveContainer 原生启动方式打开 App；列表末尾（最后一个 App 下面）显示 App 总数，随列表滚动（未解锁不计隐藏 App，同原生）。
