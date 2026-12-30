@@ -955,7 +955,6 @@ static void LCGInstallBannerHook(void){
     [ac addAction:[UIAlertAction actionWithTitle:@"恢复默认排序" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         [UD() removeObjectForKey:@"LCGrid.order"]; [self reloadApps:YES];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"刷新 App 列表" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [self reloadApps:YES]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     ac.popoverPresentationController.sourceView=self.view;
     ac.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),1,1);
@@ -1022,7 +1021,6 @@ static void LCGInstallBannerHook(void){
         if(i==LCGColumns())t=[t stringByAppendingString:@" ✓"];
         [ac addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ LCGSetColumns(i); }]];
     }
-    [ac addAction:[UIAlertAction actionWithTitle:@"刷新 App 列表" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ [self reloadApps:YES]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     ac.popoverPresentationController.sourceView=self.view;
     ac.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),1,1);
@@ -1898,9 +1896,6 @@ static void LCGUpdateNativeTitleRect(UIViewController *host){
     [ac addAction:[UIAlertAction actionWithTitle:@"恢复默认排序" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         [UD() removeObjectForKey:@"LCGrid.order"];
         [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil userInfo:@{@"force":@YES}];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"刷新 App 列表" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        [NSNotificationCenter.defaultCenter postNotificationName:@"LCGRefreshApps" object:nil];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     ac.popoverPresentationController.sourceView=g.view;
