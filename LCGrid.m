@@ -401,6 +401,11 @@ static void LCGLaunch(NSDictionary *app){
 - (void)layoutSubviews{ [super layoutSubviews]; _label.frame=self.bounds; }
 @end
 // ---------- 卡片 ----------
+// 原生图标圆角:iOS 26+ 为边长*16/60,旧系统 *0.225。裁剪圆角小于图标自带圆角时,
+// 图标边缘的浅色描边会露在裁剪内,暗黑模式下成一圈白边
+static CGFloat LCGIconCorner(CGFloat side){
+    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion>=26 ? side*16.0/60.0 : side*0.225;
+}
 @interface LCGCell : UICollectionViewCell
 @property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel,*dot; @property UIStackView *badgeStack;
 @property NSString *appPath,*bundleId; @property NSInteger special; @property NSInteger cols; @property NSInteger laidOutCols; @property UIColor *previewColor;
@@ -417,7 +422,7 @@ static void LCGLaunch(NSDictionary *app){
         CGFloat s=MIN(self.cols==1?52:48,H-20);
         CGFloat ix=self.cols==1?14:10;
         self.iconView.frame=CGRectMake(ix,(H-s)/2,s,s);
-        self.iconView.layer.cornerRadius=s*0.225; // 原生图标圆角比例,不变圆
+        self.iconView.layer.cornerRadius=LCGIconCorner(s);
         tx=ix+s+(self.cols==1?12:8); tw=W-tx-(self.cols==1?10:6);
         if(colsChanged){ // 字体/对齐只在列数变化时设,滚动复用不再反复触发布局
             self.nameLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
@@ -430,7 +435,7 @@ static void LCGLaunch(NSDictionary *app){
     }else{ // 3-6 列:iOS 主屏风格,仅图标+下方名称,无卡片底/版本
         self.verLabel.hidden=YES;
         CGFloat s=MIN(W-16,H-30); s=MAX(36,s);
-        self.iconView.layer.cornerRadius=s*0.225;
+        self.iconView.layer.cornerRadius=LCGIconCorner(s);
         self.iconView.frame=CGRectMake((W-s)/2,2,s,s);
         if(colsChanged){
             self.nameLabel.font=[UIFont systemFontOfSize:self.cols<=4?13:11];
@@ -493,7 +498,8 @@ static void LCGLaunch(NSDictionary *app){
         UIView *sel=[UIView new]; sel.backgroundColor=UIColor.clearColor;
         self.selectedBackgroundView=sel;
         _iconView=[UIImageView new]; _iconView.contentMode=UIViewContentModeScaleAspectFit;
-        _iconView.layer.cornerRadius=10.8; _iconView.layer.cornerCurve=kCACornerCurveContinuous;
+        _iconView.layer.cornerRadius=LCGIconCorner(48); _iconView.layer.cornerCurve=kCACornerCurveContinuous;
+        _iconView.backgroundColor=UIColor.secondarySystemBackgroundColor; // 同原生图标底,透明角不露浅边
         _iconView.clipsToBounds=YES;
         _nameLabel=[UILabel new]; _nameLabel.lineBreakMode=NSLineBreakByTruncatingTail; _nameLabel.opaque=NO;
         _verLabel=[UILabel new]; _verLabel.lineBreakMode=NSLineBreakByTruncatingTail; _verLabel.opaque=NO;
@@ -556,11 +562,11 @@ static void LCGLaunch(NSDictionary *app){
     self.appPath=SafeString(app[@"path"]);
     UIImage *icon=LCGIconMemory(self.appPath); // 只查内存:滚动中不在主线程读盘解码(首屏已预热)
     self.iconView.image=icon;
-    self.iconView.backgroundColor=icon?UIColor.clearColor:UIColor.tertiarySystemFillColor; // 中性灰占位,不再蓝 app.fill
+    self.iconView.backgroundColor=UIColor.secondarySystemBackgroundColor; // 同原生:图标底恒定,占位/透明角都不露白边
     if(!icon&&self.appPath.length){
         NSString *path=self.appPath;
         LCGIconLoadAsync(path,^(UIImage *img){
-            if(img&&[self.appPath isEqualToString:path]){ self.iconView.image=img; self.iconView.backgroundColor=UIColor.clearColor;
+            if(img&&[self.appPath isEqualToString:path]){ self.iconView.image=img; self.iconView.backgroundColor=UIColor.secondarySystemBackgroundColor;
                 if(self.cols<=2){ UIColor *c=LCGCardColorCached(path)?:LCGCardColor(img,path); self.previewColor=c; self.contentView.backgroundColor=c; } }
         });
     }
