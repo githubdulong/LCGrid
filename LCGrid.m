@@ -413,11 +413,12 @@ static void LCGLaunch(NSDictionary *app){
     if(W<10||H<10)return;
     BOOL colsChanged=self.laidOutCols!=self.cols; self.laidOutCols=self.cols;
     CGFloat tx=0,tw=W;
-    if(self.cols<=2){ // 横向卡片：图标左、名称+版本右(2列图标收至44给全名+角标让位,同原生贴排)
-        CGFloat s=MIN(self.cols==1?52:44,H-20);
-        CGFloat ix=self.cols==1?14:12;
+    if(self.cols<=2){ // 横向卡片：图标左、名称+版本右(2列多角标时图标收小给全名让位)
+        NSUInteger nbc=self.badgeStack.arrangedSubviews.count;
+        CGFloat s=MIN(self.cols==1?52:(nbc>=2?38:44),H-20);
+        CGFloat ix=self.cols==1?14:10;
         self.iconView.frame=CGRectMake(ix,(H-s)/2,s,s);
-        tx=ix+s+(self.cols==1?12:10); tw=W-tx-(self.cols==1?10:8);
+        tx=ix+s+(self.cols==1?12:8); tw=W-tx-(self.cols==1?10:6);
         if(colsChanged){ // 字体/对齐只在列数变化时设,滚动复用不再反复触发布局
             self.nameLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
             self.nameLabel.textAlignment=NSTextAlignmentLeft; self.nameLabel.numberOfLines=1;
@@ -458,8 +459,8 @@ static void LCGLaunch(NSDictionary *app){
         NSString *txt=self.nameLabel.text?:@"";
         CGFloat fs=16;
         CGFloat textW=ceil([txt sizeWithAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:fs weight:UIFontWeightSemibold]}].width);
-        if(textW>avail&&avail>0){ // 2列卡片窄:长名先缩字号保全名+角标贴排,极长才截断
-            fs=MAX(12.5,floor(16*avail/textW*2)/2);
+        while(textW>avail&&avail>0&&fs>10){ // 2列卡片窄:逐档缩字号直到全名放下,不截断
+            fs-=0.5;
             textW=ceil([txt sizeWithAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:fs weight:UIFontWeightSemibold]}].width);
         }
         self.nameLabel.font=[UIFont systemFontOfSize:fs weight:UIFontWeightSemibold];
@@ -594,8 +595,8 @@ static void LCGLaunch(NSDictionary *app){
         UIView *b;
         if(badges[i].sym){ // 符号用居中 UIImageView,不用文字附件(基线偏移会压扁/裁切图标)
             b=[UIView new];
-            UIImageView *iv=[UIImageView new]; iv.contentMode=UIViewContentModeScaleAspectFit;
-            iv.image=[[UIImage systemImageNamed:badges[i].sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:cols<=2?8:10 weight:UIImageSymbolWeightBold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+            UIImageView *iv=[UIImageView new]; iv.contentMode=UIViewContentModeCenter; // 同原生:符号自然尺寸居中,不拉伸填满圆圈
+            iv.image=[[UIImage systemImageNamed:badges[i].sym withConfiguration:cols<=2?[UIImageSymbolConfiguration configurationWithPointSize:8]:[UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
             [b addSubview:iv];
         }else{
             UILabel *l=[UILabel new]; l.text=badges[i].txt;
@@ -1248,7 +1249,10 @@ static void LCGInstallBannerHook(void){
     // 先用落盘缓存立即上屏(杀后台重进不等扫描),后台扫完再刷新并更新缓存
     if(!self.loaded){
         NSArray *cached=LCGCacheRead()[@"apps"];
-        if([cached isKindOfClass:NSArray.class]&&cached.count){
+        BOOL cacheHasBadges=YES; // 旧缓存无角标字段:不用它上屏,走同步扫描首帧带角标(同原生)
+        if([cached isKindOfClass:NSArray.class])for(NSDictionary *a in cached)
+            if([a isKindOfClass:NSDictionary.class]&&!a[@"shared"]){ cacheHasBadges=NO; break; }
+        if(cacheHasBadges&&[cached isKindOfClass:NSArray.class]&&cached.count){
             // 首屏图标先同步命中磁盘预解码缓存(每张约1ms,上限24张),杀后台首帧无蓝占位
             NSInteger warmed=0;
             for(NSDictionary *a in cached){
@@ -1273,8 +1277,7 @@ static void LCGInstallBannerHook(void){
         // 缓存已上屏:延迟后台刷新,不阻塞首屏/滚动
         static NSTimeInterval lastSched=0;
         if(NSDate.date.timeIntervalSince1970-lastSched>30){ lastSched=NSDate.date.timeIntervalSince1970;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(2.5*NSEC_PER_SEC)),
-                dispatch_get_main_queue(),^{ if(self.view.window)[self reloadApps:YES]; });
+            dispatch_async(dispatch_get_main_queue(),^{ if(self.view.window)[self reloadApps:YES]; }); // 立即后台刷新,不等2.5s(角标延迟根因)
             return;
         }
     }
