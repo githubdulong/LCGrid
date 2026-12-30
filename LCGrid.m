@@ -413,18 +413,17 @@ static void LCGLaunch(NSDictionary *app){
     if(W<10||H<10)return;
     BOOL colsChanged=self.laidOutCols!=self.cols; self.laidOutCols=self.cols;
     CGFloat tx=0,tw=W;
-    if(self.cols<=2){ // 横向卡片：图标左、名称+版本右(2列多角标时图标收小给全名让位)
-        NSUInteger nbc=self.badgeStack.arrangedSubviews.count;
-        CGFloat s=MIN(self.cols==1?52:(nbc>=2?38:44),H-20);
+    if(self.cols<=2){ // 横向卡片：图标左、名称+版本右;图标恒定原生尺寸,不因角标个数缩小
+        CGFloat s=MIN(self.cols==1?52:48,H-20);
         CGFloat ix=self.cols==1?14:10;
         self.iconView.frame=CGRectMake(ix,(H-s)/2,s,s);
+        self.iconView.layer.cornerRadius=s*0.225; // 原生图标圆角比例,不变圆
         tx=ix+s+(self.cols==1?12:8); tw=W-tx-(self.cols==1?10:6);
         if(colsChanged){ // 字体/对齐只在列数变化时设,滚动复用不再反复触发布局
             self.nameLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
             self.nameLabel.textAlignment=NSTextAlignmentLeft; self.nameLabel.numberOfLines=1;
             self.verLabel.font=[UIFont systemFontOfSize:13];
             self.verLabel.textAlignment=NSTextAlignmentLeft;
-            self.iconView.layer.cornerRadius=14;
         }
         self.nameLabel.frame=CGRectMake(tx,H/2-24,tw,24);
         self.verLabel.frame=CGRectMake(tx,H/2+2,tw,20);
@@ -494,7 +493,7 @@ static void LCGLaunch(NSDictionary *app){
         UIView *sel=[UIView new]; sel.backgroundColor=UIColor.clearColor;
         self.selectedBackgroundView=sel;
         _iconView=[UIImageView new]; _iconView.contentMode=UIViewContentModeScaleAspectFit;
-        _iconView.layer.cornerRadius=14; _iconView.layer.cornerCurve=kCACornerCurveContinuous;
+        _iconView.layer.cornerRadius=10.8; _iconView.layer.cornerCurve=kCACornerCurveContinuous;
         _iconView.clipsToBounds=YES;
         _nameLabel=[UILabel new]; _nameLabel.lineBreakMode=NSLineBreakByTruncatingTail; _nameLabel.opaque=NO;
         _verLabel=[UILabel new]; _verLabel.lineBreakMode=NSLineBreakByTruncatingTail; _verLabel.opaque=NO;
