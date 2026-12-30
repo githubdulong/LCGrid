@@ -468,9 +468,8 @@ static void LCGLaunch(NSDictionary *app){
         self.nameLabel.frame=CGRectMake(tx,H/2-24,nw,24);
         self.badgeStack.frame=CGRectMake(tx+nw+gap,H/2-24+4,bw,bs);
     }else self.badgeStack.frame=CGRectMake(CGRectGetMaxX(self.iconView.frame)+4-bw,CGRectGetMaxY(self.iconView.frame)+3-bs,bw,bs);
-    for(UIView *b in self.badgeStack.arrangedSubviews){b.layer.cornerRadius=bs/2;b.layer.borderColor=(self.cols<=2?UIColor.clearColor:UIColor.systemBackgroundColor).CGColor;
-        for(UIView *sv in b.subviews)if([sv isKindOfClass:UIImageView.class]){ // 符号居中不变形
-            sv.frame=b.bounds; }}
+    for(UIView *b in self.badgeStack.arrangedSubviews){b.layer.cornerRadius=bs/2;b.layer.borderColor=(self.cols<=2?UIColor.clearColor:UIColor.systemBackgroundColor).CGColor;}
+    // 符号靠居中约束定位:此处 b.bounds 尚未经 stack 布局(为零),按 bounds 设 frame 会把符号压没
     // 更新徽标同更新检测插件原生样式:红点=红圆白边感叹号压图标右上角,版本号=红胶囊 vX
     CGFloat iw=self.iconView.frame.size.width;
     CGFloat d=MIN(28,MAX(22,iw*0.34));
@@ -596,8 +595,13 @@ static void LCGLaunch(NSDictionary *app){
         if(badges[i].sym){ // 符号用居中 UIImageView,不用文字附件(基线偏移会压扁/裁切图标)
             b=[UIView new];
             UIImageView *iv=[UIImageView new]; iv.contentMode=UIViewContentModeCenter; // 同原生:符号自然尺寸居中,不拉伸填满圆圈
-            iv.image=[[UIImage systemImageNamed:badges[i].sym withConfiguration:cols<=2?[UIImageSymbolConfiguration configurationWithPointSize:8]:[UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+            iv.tintColor=UIColor.whiteColor;
+            iv.image=[UIImage systemImageNamed:badges[i].sym withConfiguration:cols<=2?[UIImageSymbolConfiguration configurationWithPointSize:8]:[UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold]];
+            iv.translatesAutoresizingMaskIntoConstraints=NO;
             [b addSubview:iv];
+            [NSLayoutConstraint activateConstraints:@[
+                [iv.centerXAnchor constraintEqualToAnchor:b.centerXAnchor],
+                [iv.centerYAnchor constraintEqualToAnchor:b.centerYAnchor]]];
         }else{
             UILabel *l=[UILabel new]; l.text=badges[i].txt;
             l.font=[UIFont systemFontOfSize:cols<=2?8:9 weight:UIFontWeightBold];
