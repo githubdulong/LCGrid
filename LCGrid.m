@@ -494,35 +494,86 @@ static NSCache<NSString*,UIColor*> *LCGColorCache(void){
     dispatch_once(&once,^{c=[NSCache new]; c.countLimit=160;});
     return c;
 }
+static NSCache<NSString*,NSArray<NSNumber*>*> *LCGHueCache(void){
+    static NSCache *c; static dispatch_once_t once;
+    dispatch_once(&once,^{c=[NSCache new]; c.countLimit=160;});
+    return c;
+}
+static BOOL LCGDominantHue(UIImage *icon,CGFloat *outH,CGFloat *outSat,CGFloat *outBri){
+    *outH=0; *outSat=0; *outBri=0.6;
+    CGImageRef cg=icon.CGImage; if(!cg)return NO;
+    enum {N=64,B=18};
+    uint8_t *px=calloc(N*N*4,1); if(!px)return NO;
+    CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx=CGBitmapContextCreate(px,N,N,8,N*4,cs,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    if(!ctx){ free(px); CGColorSpaceRelease(cs); return NO; }
+    CGContextDrawImage(ctx,CGRectMake(0,0,N,N),cg);
+    CGContextRelease(ctx); CGColorSpaceRelease(cs);
+    double binW[B]={0},binX[B]={0},binY[B]={0},binS[B]={0};
+    double briSum=0; long opaque=0,colored=0;
+    for(int i=0;i<N*N;i++){
+        uint8_t *q=px+i*4; double a=q[3]; if(a<128)continue;
+        double r=MIN(1.0,q[0]/a),g=MIN(1.0,q[1]/a),b=MIN(1.0,q[2]/a);
+        double mx=MAX(r,MAX(g,b)),mn=MIN(r,MIN(g,b)),bri=mx;
+        double sat=mx>0?(mx-mn)/mx:0;
+        briSum+=bri; opaque++;
+        if(bri<0.12||sat<0.18||(bri<0.22&&mx-mn<0.06))continue;
+        if(bri>0.96&&sat<0.30)continue;
+        double d=mx-mn,h=0;
+        if(d>0){
+            if(mx==r)h=fmod((g-b)/d,6.0);
+            else if(mx==g)h=(b-r)/d+2.0;
+            else h=(r-g)/d+4.0;
+            h/=6.0; if(h<0)h+=1.0;
+        }
+        double w=sqrt(sat)*(0.4+0.6*bri);
+        int bin=(int)(h*B)%B; if(bin<0)bin+=B;
+        double ang=h*2.0*M_PI;
+        binW[bin]+=w; binX[bin]+=w*cos(ang); binY[bin]+=w*sin(ang); binS[bin]+=w*sat;
+        colored++;
+    }
+    free(px);
+    if(opaque)*outBri=briSum/opaque;
+    int best=0; for(int i=1;i<B;i++)if(binW[i]>binW[best])best=i;
+    double w=0,x=0,y=0,ss=0;
+    for(int k=-1;k<=1;k++){
+        int bin=(best+k+B)%B;
+        w+=binW[bin]; x+=binX[bin]; y+=binY[bin]; ss+=binS[bin];
+    }
+    if(colored<48||w<36.0)return NO;
+    double h=atan2(y,x)/(2.0*M_PI); if(h<0)h+=1.0;
+    *outH=h; *outSat=ss/w;
+    return YES;
+}
 static UIColor *LCGCardColorDark(UIImage *icon,NSString *seed,BOOL dark){
     NSCache<NSString*,UIColor*> *cache=LCGColorCache();
     NSString *key=[NSString stringWithFormat:@"%@|%d",seed?:@"",dark?1:0];
     UIColor *hit=[cache objectForKey:key]; if(hit&&icon)return hit;
-    CGFloat r=0.6,g=0.6,b=0.65;
-    if(icon){
-        CGImageRef cg=icon.CGImage;
-        if(cg){
-            uint8_t px[4]={0,0,0,0};
-            CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
-            CGContextRef ctx=CGBitmapContextCreate(px,1,1,8,4,cs,
-                (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-            if(ctx){CGContextDrawImage(ctx,CGRectMake(0,0,1,1),cg);
-                r=px[0]/255.0; g=px[1]/255.0; b=px[2]/255.0; CGContextRelease(ctx);}
-            CGColorSpaceRelease(cs);
+    CGFloat h=0,sat=0,bri=0.6; BOOL has=NO;
+    if(icon&&seed.length){
+        NSArray<NSNumber*> *hue=[LCGHueCache() objectForKey:seed];
+        if(hue.count>=2){ h=hue[0].doubleValue; sat=hue[1].doubleValue; has=YES; }
+    }
+    if(icon&&!has){
+        UIImage *canon=icon;
+        if(dark&&seed.length)canon=LCGIconMemoryDark(seed,NO)?:LCGIconSyncDark(seed,NO)?:icon;
+        has=LCGDominantHue(canon,&h,&sat,&bri);
+        if(has&&seed.length){
+            [LCGHueCache() setObject:@[@(h),@(sat)] forKey:seed];
+            [cache removeObjectForKey:[NSString stringWithFormat:@"%@|0",seed]];
+            [cache removeObjectForKey:[NSString stringWithFormat:@"%@|1",seed]];
         }
     }
-    UIColor *avg=[UIColor colorWithRed:r green:g blue:b alpha:1];
-    CGFloat h=0,sat=0,bri=0,a=1; [avg getHue:&h saturation:&sat brightness:&bri alpha:&a];
     UIColor *c;
     if(dark){
-
-        if(sat<0.12) c=[UIColor colorWithWhite:0.17 alpha:1];
+        if(!has) c=[UIColor colorWithWhite:0.17 alpha:1];
         else c=[UIColor colorWithHue:h saturation:MIN(0.65,MAX(0.35,sat)) brightness:0.30 alpha:1];
     }else{
-        if(sat<0.12) c=[UIColor colorWithWhite:(bri<0.25?0.62:0.93) alpha:1];
+        if(!has) c=[UIColor colorWithWhite:0.93 alpha:1];
         else c=[UIColor colorWithHue:h saturation:MIN(0.35,MAX(0.15,sat*0.6)) brightness:0.94 alpha:1];
     }
-    if(icon)[cache setObject:c forKey:key];
+    if(icon&&has)[cache setObject:c forKey:key];
     return c;
 }
 static UIColor *LCGCardColor(UIImage *icon,NSString *seed){ return LCGCardColorDark(icon,seed,LCGDark()); }
@@ -739,11 +790,20 @@ static CGFloat LCGIconCorner(CGFloat side){
     UIImage *icon=LCGIconMemoryDark(path,dark);
     if(icon)self.iconView.image=icon;
     else LCGIconLoadAsyncDark(path,dark,^(UIImage *img){
-        if(img&&[self.appPath isEqualToString:path]&&(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark)==dark)self.iconView.image=img;
+        if(img&&[self.appPath isEqualToString:path]&&(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark)==dark){
+            self.iconView.image=img;
+            if(self.cols<=2){ UIColor *c=LCGCardColorCachedDark(path,dark)?:LCGCardColorDark(img,path,dark); self.previewColor=c; self.contentView.backgroundColor=c; }
+        }
     });
     if(self.cols<=2){
         UIColor *c=LCGCardColorCachedDark(path,dark);
         if(c){ self.previewColor=c; self.contentView.backgroundColor=c; }
+        else if(icon)dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            UIColor *cc=LCGCardColorDark(icon,path,dark);
+            dispatch_async(dispatch_get_main_queue(),^{
+                if([self.appPath isEqualToString:path]&&self.cols<=2&&(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark)==dark){
+                    self.previewColor=cc; self.contentView.backgroundColor=cc; }});
+        });
     }
     self.nameLabel.textColor=dark?UIColor.whiteColor:[UIColor colorWithWhite:0.12 alpha:1];
     self.verLabel.textColor=dark?[UIColor colorWithWhite:0.75 alpha:1]:[UIColor colorWithWhite:0.42 alpha:1];
