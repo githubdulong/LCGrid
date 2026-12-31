@@ -691,6 +691,11 @@ static CGFloat LCGIconCorner(CGFloat side){
     }
     return self;
 }
+- (UIView*)hitTest:(CGPoint)pt withEvent:(UIEvent*)e{
+    if(!self.dot.hidden&&CGRectContainsPoint(CGRectInset(self.dot.frame,-8,-8),pt))return self.dot;
+    if(!self.updLabel.hidden&&CGRectContainsPoint(CGRectInset(self.updLabel.frame,-6,-6),pt))return self.updLabel;
+    return [super hitTest:pt withEvent:e];
+}
 - (void)setHighlighted:(BOOL)h{
     [super setHighlighted:h];
     self.contentView.alpha=h?0.82:1.0;
