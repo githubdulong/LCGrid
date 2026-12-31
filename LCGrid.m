@@ -363,13 +363,19 @@ static NSCache<NSString*,UIImage*> *LCGIconCache(void){
     dispatch_once(&once,^{c=[NSCache new]; c.countLimit=160;});
     return c;
 }
-static UIColor *LCGCardColor(UIImage *icon,NSString *seed);
+static UIColor *LCGCardColorDark(UIImage *icon,NSString *seed,BOOL dark);
+static volatile int gLCGDark=-1;
 static BOOL LCGDark(void){
-    @try{ return UITraitCollection.currentTraitCollection.userInterfaceStyle==UIUserInterfaceStyleDark; }@catch(NSException *e){ return NO; }
+    if(NSThread.isMainThread){
+        UIWindow *w=KeyWindow();
+        if(w)gLCGDark=(w.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark)?1:0;
+    }
+    return gLCGDark==1;
 }
+static void LCGSetDark(BOOL dark){ gLCGDark=dark?1:0; }
 static NSString *LCGIconDiskDir(void){
     NSString *docs=LCGDocuments(); if(!docs)return nil;
-    NSString *dir=[docs stringByAppendingPathComponent:@"LCGIcons"];
+    NSString *dir=[docs stringByAppendingPathComponent:@"LCGIconsV2"];
     static dispatch_once_t once; dispatch_once(&once,^{
         [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     });
@@ -416,9 +422,8 @@ static UIImage *LCGDecodeThumb(NSString *file){
     CGImageRelease(cg);
     return img;
 }
-static UIImage *LCGIconSync(NSString *appPath){
+static UIImage *LCGIconSyncDark(NSString *appPath,BOOL dark){
     if(!appPath.length)return nil;
-    BOOL dark=LCGDark();
     NSString *key=[NSString stringWithFormat:@"%@|%d",appPath,dark?1:0];
     UIImage *hit=[LCGIconCache() objectForKey:key];
     if(hit)return hit;
@@ -442,9 +447,8 @@ static UIImage *LCGIconSync(NSString *appPath){
     return img;
 }
 
-static UIImage *LCGIconCached(NSString *appPath){
+static UIImage *LCGIconCachedDark(NSString *appPath,BOOL dark){
     if(!appPath.length)return nil;
-    BOOL dark=LCGDark();
     NSString *key=[NSString stringWithFormat:@"%@|%d",appPath,dark?1:0];
     UIImage *hit=[LCGIconCache() objectForKey:key];
     if(hit)return hit;
@@ -455,41 +459,43 @@ static UIImage *LCGIconCached(NSString *appPath){
     return img;
 }
 
-static UIImage *LCGIconMemory(NSString *appPath){
+static UIImage *LCGIconMemoryDark(NSString *appPath,BOOL dark){
     if(!appPath.length)return nil;
-    return [LCGIconCache() objectForKey:[NSString stringWithFormat:@"%@|%d",appPath,LCGDark()?1:0]];
+    return [LCGIconCache() objectForKey:[NSString stringWithFormat:@"%@|%d",appPath,dark?1:0]];
 }
+static UIImage *LCGIconCached(NSString *appPath){ return LCGIconCachedDark(appPath,LCGDark()); }
 
-static void LCGIconLoadAsync(NSString *path,void(^done)(UIImage*)){
+static void LCGIconLoadAsync(NSString *path,void(^done)(UIImage*));
+static void LCGIconLoadAsyncDark(NSString *path,BOOL dark,void(^done)(UIImage*)){
     if(!path.length){ if(done)done(nil); return; }
     static NSMutableSet *loading; static NSMutableDictionary *waiters; static dispatch_once_t once;
     dispatch_once(&once,^{loading=[NSMutableSet set]; waiters=[NSMutableDictionary dictionary];});
+    NSString *loadKey=[NSString stringWithFormat:@"%@|%d",path,dark?1:0];
     @synchronized(loading){
-        if([loading containsObject:path]){
-            if(done){ NSMutableArray *w=waiters[path]?:[NSMutableArray array]; [w addObject:[done copy]]; waiters[path]=w; }
+        if([loading containsObject:loadKey]){
+            if(done){ NSMutableArray *w=waiters[loadKey]?:[NSMutableArray array]; [w addObject:[done copy]]; waiters[loadKey]=w; }
             return;
         }
-        [loading addObject:path];
-        if(done)waiters[path]=[NSMutableArray arrayWithObject:[done copy]];
+        [loading addObject:loadKey];
+        if(done)waiters[loadKey]=[NSMutableArray arrayWithObject:[done copy]];
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        UIImage *img=LCGIconSync(path);
-        if(img)LCGCardColor(img,path);
+        UIImage *img=LCGIconSyncDark(path,dark);
+        if(img)LCGCardColorDark(img,path,dark);
         NSArray *ws;
-        @synchronized(loading){ [loading removeObject:path]; ws=waiters[path]; [waiters removeObjectForKey:path]; }
+        @synchronized(loading){ [loading removeObject:loadKey]; ws=waiters[loadKey]; [waiters removeObjectForKey:loadKey]; }
         if(ws.count)dispatch_async(dispatch_get_main_queue(),^{ for(void(^b)(UIImage*) in ws)b(img); });
     });
 }
 
+static void LCGIconLoadAsync(NSString *path,void(^done)(UIImage*)){ LCGIconLoadAsyncDark(path,LCGDark(),done); }
 static NSCache<NSString*,UIColor*> *LCGColorCache(void){
     static NSCache *c; static dispatch_once_t once;
     dispatch_once(&once,^{c=[NSCache new]; c.countLimit=160;});
     return c;
 }
-static UIColor *LCGCardColor(UIImage *icon,NSString *seed){
+static UIColor *LCGCardColorDark(UIImage *icon,NSString *seed,BOOL dark){
     NSCache<NSString*,UIColor*> *cache=LCGColorCache();
-    BOOL dark=NO;
-    @try{ dark=(UITraitCollection.currentTraitCollection.userInterfaceStyle==UIUserInterfaceStyleDark); }@catch(NSException *e){}
     NSString *key=[NSString stringWithFormat:@"%@|%d",seed?:@"",dark?1:0];
     UIColor *hit=[cache objectForKey:key]; if(hit&&icon)return hit;
     CGFloat r=0.6,g=0.6,b=0.65;
@@ -519,11 +525,11 @@ static UIColor *LCGCardColor(UIImage *icon,NSString *seed){
     if(icon)[cache setObject:c forKey:key];
     return c;
 }
-static UIColor *LCGCardColorCached(NSString *seed){
-    BOOL dark=NO;
-    @try{ dark=(UITraitCollection.currentTraitCollection.userInterfaceStyle==UIUserInterfaceStyleDark); }@catch(NSException *e){}
+static UIColor *LCGCardColor(UIImage *icon,NSString *seed){ return LCGCardColorDark(icon,seed,LCGDark()); }
+static UIColor *LCGCardColorCachedDark(NSString *seed,BOOL dark){
     return [LCGColorCache() objectForKey:[NSString stringWithFormat:@"%@|%d",seed?:@"",dark?1:0]];
 }
+static UIColor *LCGCardColorCached(NSString *seed){ return LCGCardColorCachedDark(seed,LCGDark()); }
 
 static NSString *LCGScheme(void){
     Class utils=NSClassFromString(@"LCUtils");
@@ -724,6 +730,24 @@ static CGFloat LCGIconCorner(CGFloat side){
             ((void(*)(id,SEL,id))objc_msgSend)(inst,show,self.bundleId);
     }
 }
+- (void)traitCollectionDidChange:(UITraitCollection*)prev{
+    [super traitCollectionDidChange:prev];
+    BOOL dark=(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark);
+    LCGSetDark(dark);
+    if(prev.userInterfaceStyle==self.traitCollection.userInterfaceStyle||!self.appPath.length)return;
+    NSString *path=self.appPath;
+    UIImage *icon=LCGIconMemoryDark(path,dark);
+    if(icon)self.iconView.image=icon;
+    else LCGIconLoadAsyncDark(path,dark,^(UIImage *img){
+        if(img&&[self.appPath isEqualToString:path]&&(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark)==dark)self.iconView.image=img;
+    });
+    if(self.cols<=2){
+        UIColor *c=LCGCardColorCachedDark(path,dark);
+        if(c){ self.previewColor=c; self.contentView.backgroundColor=c; }
+    }
+    self.nameLabel.textColor=dark?UIColor.whiteColor:[UIColor colorWithWhite:0.12 alpha:1];
+    self.verLabel.textColor=dark?[UIColor colorWithWhite:0.75 alpha:1]:[UIColor colorWithWhite:0.42 alpha:1];
+}
 - (void)configure:(NSDictionary*)app columns:(NSInteger)cols updateVersion:(NSString*)updVer{
     self.cols=cols; self.laidOutCols=0;
     self.special=[app[@"lcgSpecial"] integerValue];
@@ -750,25 +774,27 @@ static CGFloat LCGIconCorner(CGFloat side){
     }
     self.nameLabel.backgroundColor=UIColor.clearColor;
     self.appPath=SafeString(app[@"path"]);
-    UIImage *icon=LCGIconMemory(self.appPath);
+    BOOL dark=(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark);
+    LCGSetDark(dark);
+    UIImage *icon=LCGIconMemoryDark(self.appPath,dark);
     self.iconView.image=icon;
     self.iconView.backgroundColor=UIColor.secondarySystemBackgroundColor;
     if(!icon&&self.appPath.length){
         NSString *path=self.appPath;
-        LCGIconLoadAsync(path,^(UIImage *img){
-            if(img&&[self.appPath isEqualToString:path]){ self.iconView.image=img; self.iconView.backgroundColor=UIColor.secondarySystemBackgroundColor;
-                if(self.cols<=2){ UIColor *c=LCGCardColorCached(path)?:LCGCardColor(img,path); self.previewColor=c; self.contentView.backgroundColor=c; } }
+        LCGIconLoadAsyncDark(path,dark,^(UIImage *img){
+            if(img&&[self.appPath isEqualToString:path]&&(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark)==dark){ self.iconView.image=img; self.iconView.backgroundColor=UIColor.secondarySystemBackgroundColor;
+                if(self.cols<=2){ UIColor *c=LCGCardColorCachedDark(path,dark)?:LCGCardColorDark(img,path,dark); self.previewColor=c; self.contentView.backgroundColor=c; } }
         });
     }
-    UIColor *cc=cols<=2?LCGCardColorCached(self.appPath):nil;
+    UIColor *cc=cols<=2?LCGCardColorCachedDark(self.appPath,dark):nil;
     self.previewColor=cc?:UIColor.systemBackgroundColor;
     self.contentView.backgroundColor=cols<=2?(cc?:UIColor.tertiarySystemFillColor):UIColor.clearColor;
     self.backgroundColor=UIColor.clearColor;
     if(cols<=2&&icon&&!cc){ NSString *path=self.appPath;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-            UIColor *c=LCGCardColor(icon,path);
+            UIColor *c=LCGCardColorDark(icon,path,dark);
             dispatch_async(dispatch_get_main_queue(),^{
-                if([self.appPath isEqualToString:path]&&self.cols<=2){
+                if([self.appPath isEqualToString:path]&&self.cols<=2&&(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark)==dark){
                     self.previewColor=c; self.contentView.backgroundColor=c; }});
         });
     }
@@ -813,7 +839,6 @@ static CGFloat LCGIconCorner(CGFloat side){
     if(pill){ NSString *lv=[updVer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         while([lv hasPrefix:@"v"]||[lv hasPrefix:@"V"])lv=[lv substringFromIndex:1];
         self.updLabel.text=[@"v" stringByAppendingString:lv]; }else self.updLabel.text=nil;
-    BOOL dark=(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark);
     self.nameLabel.textColor=dark?UIColor.whiteColor:[UIColor colorWithWhite:0.12 alpha:1];
     self.verLabel.textColor=dark?[UIColor colorWithWhite:0.75 alpha:1]:[UIColor colorWithWhite:0.42 alpha:1];
     [self setNeedsLayout];
@@ -993,6 +1018,7 @@ static void LCGInstallBannerHook(void){
 - (void)dealloc{[NSNotificationCenter.defaultCenter removeObserver:self];}
 - (void)traitCollectionDidChange:(UITraitCollection*)prev{
     [super traitCollectionDidChange:prev];
+    LCGSetDark(self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark);
     if(prev.userInterfaceStyle!=self.traitCollection.userInterfaceStyle)[self.cv reloadData];
 }
 - (CGFloat)headerHeight{ return _searchMode?0:(64+_searchReveal); }
