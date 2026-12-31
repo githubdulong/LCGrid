@@ -578,10 +578,13 @@ static void LCGLaunch(NSDictionary *app){
 static CGFloat LCGIconCorner(CGFloat side){
     return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion>=26 ? side*16.0/60.0 : side*0.225;
 }
-@interface LCGCell : UICollectionViewCell
+@interface LCGCell : UICollectionViewCell <UIGestureRecognizerDelegate>
 @property UIImageView *iconView; @property UILabel *nameLabel,*verLabel,*updLabel,*dot; @property UIStackView *badgeStack;
-@property NSString *appPath,*bundleId; @property NSInteger special; @property NSInteger cols; @property NSInteger laidOutCols; @property UIColor *previewColor;
+@property NSString *appPath,*bundleId; @property NSTimeInterval lastBadgeTime; @property NSInteger special; @property NSInteger cols; @property NSInteger laidOutCols; @property UIColor *previewColor;
 - (void)configure:(NSDictionary*)app columns:(NSInteger)cols updateVersion:(NSString*)updVer;
+- (CGRect)badgeHitRect:(UIView*)v;
+- (BOOL)isBadgeTouch:(CGPoint)pt;
+- (void)badgeTapped;
 @end
 @implementation LCGCell
 - (void)layoutSubviews{
@@ -677,7 +680,8 @@ static CGFloat LCGIconCorner(CGFloat side){
         _dot.textAlignment=NSTextAlignmentCenter; _dot.backgroundColor=UIColor.systemRedColor;
         _dot.layer.borderWidth=2.5; _dot.layer.borderColor=UIColor.whiteColor.CGColor;
         _dot.clipsToBounds=YES; _dot.hidden=YES; _dot.userInteractionEnabled=YES;
-        [_dot addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(badgeTapped)]];
+        UITapGestureRecognizer *dt=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(badgeTapped)];
+        dt.cancelsTouchesInView=YES; dt.delegate=self; [_dot addGestureRecognizer:dt];
         _updLabel=[UILabel new]; _updLabel.hidden=YES; _updLabel.userInteractionEnabled=YES;
         _updLabel.font=[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
         _updLabel.textColor=UIColor.whiteColor; _updLabel.textAlignment=NSTextAlignmentCenter;
@@ -685,15 +689,23 @@ static CGFloat LCGIconCorner(CGFloat side){
         _updLabel.layer.cornerRadius=13; _updLabel.layer.cornerCurve=kCACornerCurveContinuous;
         _updLabel.layer.borderWidth=2; _updLabel.layer.borderColor=UIColor.whiteColor.CGColor;
         _updLabel.clipsToBounds=YES;
-        [_updLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(badgeTapped)]];
+        UITapGestureRecognizer *ut=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(badgeTapped)];
+        ut.cancelsTouchesInView=YES; ut.delegate=self; [_updLabel addGestureRecognizer:ut];
         _badgeStack=[UIStackView new]; _badgeStack.axis=UILayoutConstraintAxisHorizontal; _badgeStack.distribution=UIStackViewDistributionFillEqually; _badgeStack.userInteractionEnabled=NO;
         for(UIView *v in @[_iconView,_nameLabel,_verLabel,_badgeStack,_dot,_updLabel])[self.contentView addSubview:v];
     }
     return self;
 }
+- (CGRect)badgeHitRect:(UIView*)v{ return v.frame; }
+- (BOOL)isBadgeTouch:(CGPoint)pt{
+    if(!self.dot.hidden&&CGRectContainsPoint([self badgeHitRect:self.dot],pt))return YES;
+    if(!self.updLabel.hidden&&CGRectContainsPoint([self badgeHitRect:self.updLabel],pt))return YES;
+    return NO;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer*)other{ return YES; }
 - (UIView*)hitTest:(CGPoint)pt withEvent:(UIEvent*)e{
-    if(!self.dot.hidden&&CGRectContainsPoint(CGRectInset(self.dot.frame,-8,-8),pt))return self.dot;
-    if(!self.updLabel.hidden&&CGRectContainsPoint(CGRectInset(self.updLabel.frame,-6,-6),pt))return self.updLabel;
+    if(!self.dot.hidden&&CGRectContainsPoint([self badgeHitRect:self.dot],pt))return self.dot;
+    if(!self.updLabel.hidden&&CGRectContainsPoint([self badgeHitRect:self.updLabel],pt))return self.updLabel;
     return [super hitTest:pt withEvent:e];
 }
 - (void)setHighlighted:(BOOL)h{
@@ -701,6 +713,9 @@ static CGFloat LCGIconCorner(CGFloat side){
     self.contentView.alpha=h?0.82:1.0;
 }
 - (void)badgeTapped{
+    NSTimeInterval now=NSDate.date.timeIntervalSince1970;
+    if(now-self.lastBadgeTime<0.6)return;
+    self.lastBadgeTime=now;
     Class h=NSClassFromString(@"LCUCBadgeHandler");
     SEL shared=NSSelectorFromString(@"shared"), show=NSSelectorFromString(@"showMenuForBid:");
     if(h&&[h respondsToSelector:shared]){
@@ -1066,9 +1081,7 @@ static void LCGInstallBannerHook(void){
         if(!ip)return NO;
         LCGCell *cell=(LCGCell*)[_cv cellForItemAtIndexPath:ip];
         if(cell){
-            CGPoint lp=[touch locationInView:cell];
-            if(!cell.dot.hidden&&CGRectContainsPoint(CGRectInset(cell.dot.frame,-6,-6),lp))return NO;
-            if(!cell.updLabel.hidden&&CGRectContainsPoint(CGRectInset(cell.updLabel.frame,-4,-4),lp))return NO;
+            (void)cell;
         }
         return YES;
     }
@@ -1639,6 +1652,8 @@ static void LCGInstallBannerHook(void){
     if(g.state!=UIGestureRecognizerStateEnded)return;
     if(NSDate.date.timeIntervalSince1970-_tapTouchTime>0.45)return;
     NSIndexPath *ip=[_cv indexPathForItemAtPoint:[g locationInView:_cv]];
+    LCGCell *cell=ip?(LCGCell*)[_cv cellForItemAtIndexPath:ip]:nil;
+    if(cell&&[cell isBadgeTouch:[g locationInView:cell]]){ [cell badgeTapped]; return; }
     [self lcgActivateItemAtIndexPath:ip];
 }
 - (void)collectionView:(UICollectionView*)cv didSelectItemAtIndexPath:(NSIndexPath*)ip{
